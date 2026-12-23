@@ -1,0 +1,88 @@
+SET NAMES utf8mb4;
+
+-- 1. 員工帳號與權限表（老闆、廚房內場、外場收銀）
+CREATE TABLE IF NOT EXISTS users (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  username VARCHAR(50) NOT NULL UNIQUE,
+  password_hash VARCHAR(255) NOT NULL,
+  display_name VARCHAR(50) NOT NULL,
+  role ENUM('ADMIN', 'KITCHEN', 'CASHIER') NOT NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 2. 桌位與 QR Code 驗證表（清桌時重置 session_token 防止離店後誤下單）
+CREATE TABLE IF NOT EXISTS dining_tables (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  table_code VARCHAR(20) NOT NULL UNIQUE,
+  capacity INT NOT NULL DEFAULT 4,
+  status ENUM('AVAILABLE', 'OCCUPIED', 'NEEDS_CLEANING') NOT NULL DEFAULT 'AVAILABLE',
+  session_token VARCHAR(64) NOT NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 3. 菜單分類表
+CREATE TABLE IF NOT EXISTS categories (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(50) NOT NULL,
+  sort_order INT NOT NULL DEFAULT 0
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 4. 餐點品項表
+CREATE TABLE IF NOT EXISTS menu_items (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  category_id INT NOT NULL,
+  name VARCHAR(100) NOT NULL,
+  description VARCHAR(255) NULL,
+  price DECIMAL(10, 2) NOT NULL,
+  image_url VARCHAR(255) NULL,
+  stock INT NULL COMMENT 'NULL 代表不限量，數值代表剩餘份數',
+  is_available TINYINT(1) NOT NULL DEFAULT 1,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_menu_category FOREIGN KEY (category_id) REFERENCES categories(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 5. 訂單主檔
+CREATE TABLE IF NOT EXISTS orders (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  order_no VARCHAR(32) NOT NULL UNIQUE,
+  table_id INT NOT NULL,
+  session_token VARCHAR(64) NOT NULL COMMENT '同桌多次加點可依此合併結帳',
+  status ENUM('PENDING', 'PREPARING', 'READY', 'SERVED', 'PAID', 'CANCELLED') NOT NULL DEFAULT 'PENDING',
+  total_amount DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+  note VARCHAR(255) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_orders_table FOREIGN KEY (table_id) REFERENCES dining_tables(id),
+  INDEX idx_orders_status_created (status, created_at),
+  INDEX idx_orders_table_session (table_id, session_token)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 6. 訂單明細（含名稱與單價快照，確保日後調價不影響歷史營收報表）
+CREATE TABLE IF NOT EXISTS order_items (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  order_id INT NOT NULL,
+  menu_item_id INT NOT NULL,
+  item_name_snapshot VARCHAR(100) NOT NULL,
+  unit_price_snapshot DECIMAL(10, 2) NOT NULL,
+  quantity INT NOT NULL,
+  options_json JSON NULL COMMENT '客製化規格，如 {"spicy": "微辣", "ice": "少冰"}',
+  status ENUM('PENDING', 'PREPARING', 'READY', 'SERVED', 'CANCELLED') NOT NULL DEFAULT 'PENDING',
+  CONSTRAINT fk_order_items_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+  CONSTRAINT fk_order_items_menu FOREIGN KEY (menu_item_id) REFERENCES menu_items(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 7. 結帳紀錄表
+CREATE TABLE IF NOT EXISTS payments (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  order_id INT NOT NULL,
+  cashier_id INT NULL,
+  method ENUM('CASH', 'CARD', 'LINE_PAY') NOT NULL,
+  amount_due DECIMAL(10, 2) NOT NULL,
+  amount_paid DECIMAL(10, 2) NOT NULL,
+  change_given DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+  paid_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_payments_order FOREIGN KEY (order_id) REFERENCES orders(id),
+  CONSTRAINT fk_payments_cashier FOREIGN KEY (cashier_id) REFERENCES users(id),
+  INDEX idx_payments_paid_at (paid_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
