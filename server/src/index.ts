@@ -3,6 +3,7 @@ import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import { Server } from 'socket.io';
+import { pool } from './db.js';
 
 dotenv.config();
 
@@ -20,6 +21,21 @@ app.use(express.json());
 
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', message: 'Restaurant POS API is running' });
+});
+
+app.get('/api/menu', async (_req, res) => {
+  try {
+    const [categories] = await pool.query(
+      'SELECT id, name, sort_order FROM categories ORDER BY sort_order ASC'
+    );
+    const [items] = await pool.query(
+      'SELECT id, category_id, name, description, price, image_url, stock, is_available FROM menu_items WHERE is_available = 1 ORDER BY id ASC'
+    );
+    res.json({ categories, items });
+  } catch (error) {
+    console.error('Failed to fetch menu:', error);
+    res.status(500).json({ message: '無法取得菜單資料' });
+  }
 });
 
 io.on('connection', (socket) => {
