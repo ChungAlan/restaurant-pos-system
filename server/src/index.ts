@@ -5,6 +5,8 @@ import dotenv from 'dotenv';
 import { Server } from 'socket.io';
 import { pool } from './db.js';
 
+import { createOrderRouter } from './routes/orderRoutes.js';
+
 dotenv.config();
 
 const app = express();
@@ -37,6 +39,8 @@ app.get('/api/menu', async (_req, res) => {
     res.status(500).json({ message: '無法取得菜單資料' });
   }
 });
+
+app.use('/api', createOrderRouter(io));
 
 io.on('connection', (socket) => {
   console.log(`Client connected: ${socket.id}`);
