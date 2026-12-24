@@ -1,317 +1,188 @@
-import crypto from 'crypto';
+import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import type { RowDataPacket } from 'mysql2';
 import type { Server } from 'socket.io';
-import { pool } from '../db.js'; // 若你的 tsconfig 是 CommonJS，請改成 '../db'
+import { authenticate, requireRole, sessionUser, type AuthRequest } from '../middleware/auth.js';
+import { notifyStaff } from '../realtime.js';
+import {
+  cents, lockTable, OrderError, tableRoom, transaction, unpaidStatuses, validMoney, withItems,
+  type OrderRow, type TableRow,
+} from '../orders.js';
 
-interface TableRow extends RowDataPacket {
-  id: number;
-  table_code: string;
-  capacity: number;
-  status: 'AVAILABLE' | 'OCCUPIED' | 'NEEDS_CLEANING';
-  session_token: string;
-  updated_at: string;
+interface CheckoutInput {
+  sessionToken: string;
+  orderIds: number[];
+  expectedTotal: number;
+  method: 'CASH' | 'CARD' | 'LINE_PAY';
+  amountPaid: number;
 }
 
-interface OrderRow extends RowDataPacket {
-  id: number;
-  order_no: string;
-  table_id: number;
-  session_token: string;
-  status: 'PENDING' | 'PREPARING' | 'READY' | 'SERVED' | 'PAID' | 'CANCELLED';
-  total_amount: string;
-  note: string | null;
-  created_at: string;
+function verifySession(table: TableRow, token: unknown) {
+  if (table.session_token !== token) {
+    throw new OrderError(409, '本桌已換桌次，請重新確認');
+  }
+}
+
+function validateBill(orders: OrderRow[], input: CheckoutInput) {
+  const ids = [...input.orderIds].sort((a, b) => a - b);
+  const due = orders.reduce((sum, order) => sum + cents(order.total_amount), 0);
+  if (!orders.length || orders.length !== ids.length || orders.some((order, i) => order.id !== ids[i]) ||
+      due !== cents(input.expectedTotal)) {
+    throw new OrderError(409, '帳單已變更，請重新核對訂單及金額');
+  }
+  if (orders.some((order) => order.status !== 'SERVED')) {
+    throw new OrderError(409, '尚有餐點未上菜，請完成送餐後再結帳');
+  }
+  const paid = cents(input.amountPaid);
+  if (input.method !== 'CASH' && paid !== due) {
+    throw new OrderError(409, '付款金額與應付總額不符，請重新核對');
+  }
+  if (paid < due) {
+    throw new OrderError(400, `實收現金不足（應付 NT$ ${due / 100}）`);
+  }
+  return { due, change: paid - due };
 }
 
 export function createPosRouter(io: Server) {
   const router = Router();
+  router.use('/pos', authenticate, requireRole('CASHIER'));
 
-  // 1. 取得所有桌位狀態與該桌當前 session 的未結帳訂單（批次查詢避開 N+1）
   router.get('/pos/tables', async (_req, res) => {
-    try {
-      const [tables] = await pool.query<TableRow[]>(
-        `SELECT id, table_code, capacity, status, session_token, updated_at
-         FROM dining_tables
-         ORDER BY table_code ASC`
+    const tables = await transaction(async (connection) => {
+      const [rows] = await connection.query<TableRow[]>(
+        'SELECT id, table_code, capacity, status, session_token, updated_at FROM dining_tables ORDER BY table_code'
       );
-
-      const [unpaidOrders] = await pool.query<OrderRow[]>(
-        `SELECT id, order_no, table_id, session_token, status, total_amount, note, created_at
-         FROM orders
-         WHERE status IN ('PENDING', 'PREPARING', 'READY', 'SERVED')
-         ORDER BY created_at ASC`
-      );
-
-      const itemsByOrderId = new Map<number, RowDataPacket[]>();
-      if (unpaidOrders.length > 0) {
-        const orderIds = unpaidOrders.map((o) => o.id);
-        const [allItems] = await pool.query<RowDataPacket[]>(
-          `SELECT id, order_id, item_name_snapshot, unit_price_snapshot, quantity, options_json, status
-           FROM order_items
-           WHERE order_id IN (?)
-           ORDER BY id ASC`,
-          [orderIds]
-        );
-        for (const item of allItems) {
-          const list = itemsByOrderId.get(item.order_id) || [];
-          list.push(item);
-          itemsByOrderId.set(item.order_id, list);
-        }
-      }
-
-      const result = tables.map((table) => {
-        const currentOrders = unpaidOrders
-          .filter((o) => o.table_id === table.id && o.session_token === table.session_token)
-          .map((o) => ({
-            ...o,
-            total_amount: Number(o.total_amount),
-            items: itemsByOrderId.get(o.id) || [],
-          }));
-
-        const unpaidTotal = currentOrders.reduce((sum, o) => sum + o.total_amount, 0);
-        const readyOrderCount = currentOrders.filter((o) => o.status === 'READY').length;
-
-        return {
-          id: table.id,
-          table_code: table.table_code,
-          capacity: table.capacity,
-          status: table.status,
-          session_token: table.session_token,
-          updated_at: table.updated_at,
-          unpaid_total: Number(unpaidTotal.toFixed(2)),
-          order_count: currentOrders.length,
-          ready_order_count: readyOrderCount,
-          orders: currentOrders,
-        };
-      });
-
-      res.json({ tables: result });
-    } catch (error) {
-      console.error('Failed to fetch POS tables:', error);
-      res.status(500).json({ message: '無法取得桌位狀態' });
-    }
-  });
-
-  // 2. 同桌合併結帳（支援 CASH / CARD / LINE_PAY 與現金找零計算）
-  router.post('/pos/tables/:tableId/checkout', async (req, res) => {
-    const tableId = Number(req.params.tableId);
-    const { method, amountPaid } = req.body as {
-      method?: 'CASH' | 'CARD' | 'LINE_PAY';
-      amountPaid?: number;
-    };
-
-    if (!Number.isInteger(tableId) || !method || !['CASH', 'CARD', 'LINE_PAY'].includes(method)) {
-      res.status(400).json({ message: '無效的桌位或付款方式' });
-      return;
-    }
-
-    const connection = await pool.getConnection();
-
-    try {
-      await connection.beginTransaction();
-
-      // (1) 鎖定桌位
-      const [tables] = await connection.query<TableRow[]>(
-        'SELECT id, table_code, status, session_token FROM dining_tables WHERE id = ? FOR UPDATE',
-        [tableId]
-      );
-
-      if (tables.length === 0) {
-        await connection.rollback();
-        res.status(404).json({ message: '找不到該桌位' });
-        return;
-      }
-
-      const table = tables[0];
-
-      // (2) 鎖定該桌本次 session 所有未結帳訂單
       const [orders] = await connection.query<OrderRow[]>(
-        `SELECT id, order_no, status, total_amount
-         FROM orders
-         WHERE table_id = ?
-           AND session_token = ?
-           AND status IN ('PENDING', 'PREPARING', 'READY', 'SERVED')
-         ORDER BY id ASC
-         FOR UPDATE`,
-        [table.id, table.session_token]
+        `SELECT o.id, o.order_no, o.table_id, o.status, o.total_amount, o.note, o.created_at
+         FROM orders o JOIN dining_tables t ON t.id = o.table_id AND t.session_token = o.session_token
+         WHERE o.status IN (?) ORDER BY o.id`, [unpaidStatuses]
       );
-
-      if (orders.length === 0) {
-        await connection.rollback();
-        res.status(400).json({ message: '此桌目前沒有待結帳的訂單' });
-        return;
-      }
-
-      // (3) 計算合併應付金額與找零
-      const totalDue = Number(
-        orders.reduce((sum, o) => sum + Number(o.total_amount), 0).toFixed(2)
-      );
-
-      let finalAmountPaid = totalDue;
-      let changeGiven = 0;
-
-      if (method === 'CASH') {
-        const parsedPaid = Number(amountPaid);
-        if (!Number.isFinite(parsedPaid) || parsedPaid < totalDue) {
-          await connection.rollback();
-          res.status(400).json({
-            message: `實收現金不足（應付 NT$ ${totalDue}）`,
-          });
-          return;
-        }
-        finalAmountPaid = Number(parsedPaid.toFixed(2));
-        changeGiven = Number((finalAmountPaid - totalDue).toFixed(2));
-      }
-
-      // (4) 更新所有訂單為 PAID，並寫入結帳紀錄
-      const orderIds = orders.map((o) => o.id);
-      await connection.query(
-        `UPDATE orders SET status = 'PAID' WHERE id IN (?)`,
-        [orderIds]
-      );
-
-      // 依各訂單寫入 payments：找零與多收金額記於第一筆，確保 SUM(amount_paid - change_given) = SUM(amount_due)
-      for (let i = 0; i < orders.length; i++) {
-        const orderAmount = Number(orders[i].total_amount);
-        const rowPaid = i === 0 ? Number((orderAmount + changeGiven).toFixed(2)) : orderAmount;
-        const rowChange = i === 0 ? changeGiven : 0;
-
-        await connection.query(
-          `INSERT INTO payments (order_id, cashier_id, method, amount_due, amount_paid, change_given)
-           VALUES (?, NULL, ?, ?, ?, ?)`,
-          [orders[i].id, method, orderAmount, rowPaid, rowChange]
-        );
-      }
-
-      // (5) 桌位狀態改為待清潔
-      await connection.query(
-        `UPDATE dining_tables SET status = 'NEEDS_CLEANING' WHERE id = ?`,
-        [table.id]
-      );
-
-      await connection.commit();
-
-      // (6) 即時廣播給 POS、廚房與該桌顧客
-      for (const order of orders) {
-        const statusPayload = {
-          orderId: order.id,
-          order_no: order.order_no,
-          table_code: table.table_code,
-          status: 'PAID',
-          updated_at: new Date().toISOString(),
+      const details = await withItems(connection, orders);
+      return rows.map((table) => {
+        const current = details.filter((order) => order.table_id === table.id);
+        return {
+          ...table,
+          unpaid_total: current.reduce((sum, order) => sum + cents(order.total_amount), 0) / 100,
+          order_count: current.length,
+          ready_order_count: current.filter((order) => order.status === 'READY').length,
+          orders: current,
         };
-        io.to('kitchen').emit('order_status_updated', statusPayload);
-        io.to(`table:${table.table_code}`).emit('order_status_updated', statusPayload);
-      }
-
-      io.to('pos').emit('table_updated', {
-        tableId: table.id,
-        tableCode: table.table_code,
-        status: 'NEEDS_CLEANING',
       });
-
-      res.json({
-        message: `${table.table_code} 桌結帳完成！`,
-        receipt: {
-          tableCode: table.table_code,
-          orderCount: orders.length,
-          method,
-          totalDue,
-          amountPaid: finalAmountPaid,
-          changeGiven,
-          paidAt: new Date().toISOString(),
-        },
-      });
-    } catch (error) {
-      await connection.rollback();
-      console.error('Checkout failed:', error);
-      res.status(500).json({ message: '結帳失敗，請稍後再試' });
-    } finally {
-      connection.release();
-    }
+    }, 'read');
+    res.json({ tables });
   });
 
-  // 3. 清桌並重置 QR Code Session Token
+  router.post('/pos/tables/:tableId/checkout', async (req: AuthRequest, res) => {
+    const staff = req.staff!;
+    const tableId = Number(req.params.tableId);
+    const input = (req.body ?? {}) as CheckoutInput;
+    if (!Number.isSafeInteger(tableId) || tableId <= 0 || typeof input.sessionToken !== 'string' ||
+        !Array.isArray(input.orderIds) || !input.orderIds.length ||
+        !input.orderIds.every((id) => Number.isSafeInteger(id) && id > 0) ||
+        !['CASH', 'CARD', 'LINE_PAY'].includes(input.method) ||
+        !validMoney(input.expectedTotal) || !validMoney(input.amountPaid)) {
+      throw new OrderError(400, '請提供完整帳單、付款方式及有效金額');
+    }
+
+    const { table, orders, receipt } = await transaction(async (connection) => {
+      const table = await lockTable(connection, tableId);
+      const cashier = await sessionUser(staff.id, staff.user.id, 'CASHIER', connection);
+      if (!cashier) {
+        throw new OrderError(401, '收銀員已登出或登入已失效，請重新登入');
+      }
+      verifySession(table, input.sessionToken);
+      if (table.status !== 'OCCUPIED') {
+        throw new OrderError(409, '桌況已變更或帳單已結清，請重新確認');
+      }
+
+      // 鎖定整桌所有未付款單，不能只選已上菜的部分。
+      const [orders] = await connection.query<OrderRow[]>(
+        `SELECT id, order_no, status, total_amount FROM orders
+         WHERE table_id = ? AND session_token = ? AND status IN (?)
+         ORDER BY id FOR UPDATE`, [table.id, table.session_token, unpaidStatuses]
+      );
+      const { due, change } = validateBill(orders, input);
+      const ids = orders.map((order) => order.id);
+      await connection.query("UPDATE orders SET status = 'PAID' WHERE id IN (?)", [ids]);
+
+      // 每單入帳一次，整桌的找零只記在第一筆，明細保留已送達的製餐狀態。
+      const payments = orders.map((order, i) => {
+        const extra = i === 0 ? change : 0;
+        return [order.id, cashier.id, input.method, order.total_amount, (cents(order.total_amount) + extra) / 100, extra / 100];
+      });
+      await connection.query(
+        'INSERT INTO payments (order_id, cashier_id, method, amount_due, amount_paid, change_given) VALUES ?',
+        [payments]
+      );
+      await connection.query("UPDATE dining_tables SET status = 'NEEDS_CLEANING' WHERE id = ?", [table.id]);
+      const receipt = {
+        tableCode: table.table_code,
+        cashier: { id: cashier.id, username: cashier.username, displayName: cashier.displayName },
+        orderCount: orders.length,
+        method: input.method,
+        totalDue: due / 100,
+        amountPaid: input.amountPaid,
+        changeGiven: change / 100,
+        paidAt: new Date().toISOString(),
+      };
+      return { table, orders, receipt };
+    });
+
+    for (const order of orders) {
+      io.to(tableRoom(table.id, table.session_token)).emit('order_status_updated', {
+        orderId: order.id,
+        order_no: order.order_no,
+        table_code: table.table_code,
+        status: 'PAID',
+        updated_at: receipt.paidAt,
+      });
+    }
+    void notifyStaff(io, ['pos'], 'table_updated', { tableId, tableCode: table.table_code, status: 'NEEDS_CLEANING' });
+    void notifyStaff(io, ['reports'], 'report_updated', null);
+    res.json({ message: `${table.table_code} 桌結帳完成！`, receipt });
+  });
+
   router.post('/pos/tables/:tableId/clear', async (req, res) => {
     const tableId = Number(req.params.tableId);
-
-    if (!Number.isInteger(tableId)) {
-      res.status(400).json({ message: '無效的桌位編號' });
-      return;
+    if (!Number.isSafeInteger(tableId) || tableId <= 0 || typeof req.body?.sessionToken !== 'string') {
+      throw new OrderError(400, '請提供正確的桌位與桌次');
     }
 
-    const connection = await pool.getConnection();
-
-    try {
-      await connection.beginTransaction();
-
-      const [tables] = await connection.query<TableRow[]>(
-        'SELECT id, table_code, status, session_token FROM dining_tables WHERE id = ? FOR UPDATE',
-        [tableId]
-      );
-
-      if (tables.length === 0) {
-        await connection.rollback();
-        res.status(404).json({ message: '找不到該桌位' });
-        return;
+    const { table, newToken } = await transaction(async (connection) => {
+      const table = await lockTable(connection, tableId);
+      verifySession(table, req.body.sessionToken);
+      if (table.status === 'AVAILABLE') {
+        throw new OrderError(409, '此桌已完成清桌');
       }
-
-      const table = tables[0];
-
-      // 確認該桌沒有尚未結帳的訂單，避免誤清桌導致漏收款
       const [unpaidRows] = await connection.query<RowDataPacket[]>(
-        `SELECT COUNT(*) AS cnt
-         FROM orders
-         WHERE table_id = ?
-           AND session_token = ?
-           AND status IN ('PENDING', 'PREPARING', 'READY', 'SERVED')`,
-        [table.id, table.session_token]
+        `SELECT 1 FROM orders
+         WHERE table_id = ? AND session_token = ? AND status IN (?) LIMIT 1`,
+        [table.id, table.session_token, unpaidStatuses]
       );
-
-      if (Number(unpaidRows[0].cnt) > 0) {
-        await connection.rollback();
-        res.status(409).json({ message: '此桌尚有未結帳訂單，請先完成結帳再清桌' });
-        return;
+      if (unpaidRows.length > 0) {
+        throw new OrderError(409, '此桌尚有未結帳訂單，請先完成結帳再清桌');
       }
 
-      // 產生全新防偽 Session Token，讓舊 QR Code 立即失效
-      const newToken = `tk-${table.table_code.toLowerCase()}-${crypto.randomBytes(6).toString('hex')}`;
-
+      const newToken = `tk-${table.table_code.toLowerCase()}-${randomBytes(12).toString('hex')}`;
       await connection.query(
-        `UPDATE dining_tables
-         SET status = 'AVAILABLE', session_token = ?
-         WHERE id = ?`,
+        "UPDATE dining_tables SET status = 'AVAILABLE', session_token = ? WHERE id = ?",
         [newToken, table.id]
       );
+      return { table, newToken };
+    });
 
-      await connection.commit();
-
-      // 通知 POS 刷新桌位圖，並通知留在舊點餐頁的顧客本桌已重置
-      io.to('pos').emit('table_updated', {
-        tableId: table.id,
-        tableCode: table.table_code,
-        status: 'AVAILABLE',
-        sessionToken: newToken,
-      });
-
-      io.to(`table:${table.table_code}`).emit('session_reset', {
-        tableCode: table.table_code,
-        message: '本桌已完成結帳與清桌，感謝您的光臨！如需再次點餐請重新掃描桌上 QR Code。',
-      });
-
-      res.json({
-        message: `${table.table_code} 桌已清桌完成並重置 QR Code`,
-        tableCode: table.table_code,
-        newSessionToken: newToken,
-      });
-    } catch (error) {
-      await connection.rollback();
-      console.error('Clear table failed:', error);
-      res.status(500).json({ message: '清桌失敗，請稍後再試' });
-    } finally {
-      connection.release();
-    }
+    void notifyStaff(io, ['pos'], 'table_updated', { tableId, tableCode: table.table_code, status: 'AVAILABLE' });
+    const room = tableRoom(table.id, table.session_token);
+    io.to(room).emit('session_reset', {
+      tableCode: table.table_code,
+      message: '本桌已清桌，感謝您的光臨！如需再次點餐請重新掃描桌上 QR Code。',
+    });
+    io.in(room).disconnectSockets(true);
+    res.json({
+      message: `${table.table_code} 桌已清桌完成並重置 QR Code`,
+      tableCode: table.table_code,
+      newSessionToken: newToken,
+    });
   });
 
   return router;

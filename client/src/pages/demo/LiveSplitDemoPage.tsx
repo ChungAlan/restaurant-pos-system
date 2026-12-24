@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import axios from 'axios';
+import { useStaff } from '../../lib/staff';
 import { ArrowLeft, MonitorPlay, RefreshCw } from 'lucide-react';
 import type { PosTable } from '../../types';
 
 export default function LiveSplitDemoPage() {
+  const { api } = useStaff();
   const [tables, setTables] = useState<PosTable[]>([]);
   const [selectedTableCode, setSelectedTableCode] = useState('A1');
   const [frameKey, setFrameKey] = useState(0);
 
   const loadTables = useCallback(async () => {
     try {
-      const res = await axios.get<{ tables: PosTable[] }>('/api/pos/tables');
+      const res = await api.get<{ tables: PosTable[] }>('/api/pos/tables');
       const list = res.data.tables || [];
       setTables(list);
       if (list.length > 0 && !list.some((t) => t.table_code === selectedTableCode)) {
@@ -20,12 +21,14 @@ export default function LiveSplitDemoPage() {
     } catch (err) {
       console.error('Failed to load tables for demo:', err);
     }
-  }, [selectedTableCode]);
+  }, [api, selectedTableCode]);
 
   useEffect(() => {
     let cancelled = false;
     async function init() {
-      if (!cancelled) await loadTables();
+      if (!cancelled) {
+        await loadTables();
+      }
     }
     init();
     return () => {

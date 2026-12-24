@@ -1,32 +1,15 @@
-import { useEffect, useState } from 'react';
-import { BrowserRouter, Link, Route, Routes } from 'react-router-dom';
-import axios from 'axios';
-import CustomerOrderPage from './pages/customer/CustomerOrderPage';
-import KitchenKdsPage from './pages/kitchen/KitchenKdsPage';
-import PosCashierPage from './pages/pos/PosCashierPage';
-import AdminDashboardPage from './pages/admin/AdminDashboardPage';
-import LiveSplitDemoPage from './pages/demo/LiveSplitDemoPage';
-import type { PosTable } from './types';
+import { lazy } from 'react';
+import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom';
+import LoadBoundary from './components/LoadBoundary';
+
+const StaffGate = lazy(() => import('./components/StaffGate'));
+const CustomerOrderPage = lazy(() => import('./pages/customer/CustomerOrderPage'));
+const KitchenKdsPage = lazy(() => import('./pages/kitchen/KitchenKdsPage'));
+const PosCashierPage = lazy(() => import('./pages/pos/PosCashierPage'));
+const AdminDashboardPage = lazy(() => import('./pages/admin/AdminDashboardPage'));
+const LiveSplitDemoPage = lazy(() => import('./pages/demo/LiveSplitDemoPage'));
 
 function HomeLauncher() {
-  const [tables, setTables] = useState<PosTable[]>([]);
-
-  useEffect(() => {
-    let cancelled = false;
-    async function loadTables() {
-      try {
-        const res = await axios.get<{ tables: PosTable[] }>('/api/pos/tables');
-        if (!cancelled) setTables(res.data.tables || []);
-      } catch (err) {
-        console.error('Failed to load table links:', err);
-      }
-    }
-    loadTables();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   return (
     <div className="min-h-screen bg-slate-100 flex items-center justify-center p-6">
       <div className="max-w-lg w-full bg-white rounded-3xl shadow-sm border border-slate-200 p-8 space-y-6">
@@ -44,32 +27,15 @@ function HomeLauncher() {
         >
           <p className="font-extrabold text-base">開啟「單頁三端即時分屏 Demo」</p>
           <p className="text-xs text-white/85 mt-0.5">
-            同畫面並排展示顧客點餐、廚房出餐與外場結帳即時同步（面試展示首選）
+            先登入外場，再於分屏登入廚房，實際操作點餐與結帳
           </p>
         </Link>
 
-        <div className="space-y-3">
-          <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-            顧客掃碼點餐入口（自動帶入最新 Token）
+        <div className="space-y-2 rounded-2xl bg-orange-50 p-4">
+          <h2 className="font-bold text-orange-900">顧客點餐</h2>
+          <p className="text-sm text-orange-800">
+            請掃描桌上的 QR Code。示範時可先登入外場收銀，再選桌開啟點餐頁。
           </p>
-          <div className="grid grid-cols-2 gap-3">
-            {tables.map((t) => (
-              <Link
-                key={t.id}
-                to={`/order/${t.table_code}?token=${t.session_token}`}
-                className="p-4 rounded-2xl bg-orange-50 hover:bg-orange-100 border border-orange-200 text-center transition"
-              >
-                <p className="font-bold text-orange-700">{t.table_code} 桌點餐頁</p>
-                <p className="text-xs text-orange-600/80 mt-0.5">
-                  {t.status === 'AVAILABLE'
-                    ? '空桌・模擬掃碼'
-                    : t.status === 'OCCUPIED'
-                      ? `用餐中・未結 NT$ ${t.unpaid_total}`
-                      : '待清桌'}
-                </p>
-              </Link>
-            ))}
-          </div>
         </div>
 
         <div className="space-y-2 pt-2 border-t border-slate-100">
@@ -102,17 +68,27 @@ function HomeLauncher() {
   );
 }
 
+function AppRoutes() {
+  const { pathname } = useLocation();
+  // 整個工作台就緒才掛載 Socket，確保各頁能收到第一次連線事件。
+  return (
+    <LoadBoundary key={pathname} label="頁面" className="min-h-screen bg-slate-100">
+      <Routes>
+        <Route path="/" element={<HomeLauncher />} />
+        <Route path="/demo" element={<StaffGate role="CASHIER" demo><LiveSplitDemoPage /></StaffGate>} />
+        <Route path="/order/:tableCode" element={<CustomerOrderPage />} />
+        <Route path="/kitchen" element={<StaffGate role="KITCHEN"><KitchenKdsPage /></StaffGate>} />
+        <Route path="/pos" element={<StaffGate role="CASHIER"><PosCashierPage /></StaffGate>} />
+        <Route path="/admin" element={<StaffGate role="ADMIN"><AdminDashboardPage /></StaffGate>} />
+      </Routes>
+    </LoadBoundary>
+  );
+}
+
 export default function App() {
   return (
     <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<HomeLauncher />} />
-        <Route path="/demo" element={<LiveSplitDemoPage />} />
-        <Route path="/order/:tableCode" element={<CustomerOrderPage />} />
-        <Route path="/kitchen" element={<KitchenKdsPage />} />
-        <Route path="/pos" element={<PosCashierPage />} />
-        <Route path="/admin" element={<AdminDashboardPage />} />
-      </Routes>
+      <AppRoutes />
     </BrowserRouter>
   );
 }

@@ -7,7 +7,190 @@
 - **Backend**: Node.js, Express, TypeScript, Socket.IO
 - **Database & Infra**: MySQL 8.0, Docker Compose
 
-## 本地啟動方式
-1. 啟動資料庫：`docker compose up -d`
-2. 啟動後端：`cd server && cp .env.example .env && npm install && npm run dev`
-3. 啟動前端：`cd client && npm install && npm run dev`
+## 本機開發
+
+以下以 Node.js 24、npm、Docker Compose v2 和 PowerShell 為例。先啟動 Docker，所有指令都從專案根目錄執行。
+
+### 1. 首次安裝
+
+```powershell
+npm --prefix server ci
+npm --prefix client ci
+if (-not (Test-Path -LiteralPath server/.env)) {
+  Copy-Item -LiteralPath server/.env.example -Destination server/.env
+  node -e "const fs = require('node:fs'), key = require('node:crypto').randomBytes(32).toString('hex'), path = 'server/.env'; fs.writeFileSync(path, fs.readFileSync(path, 'utf8').replace(/^JWT_SECRET=$/m, 'JWT_SECRET=' + key))"
+}
+```
+
+首次安裝會在本機產生獨立的 `JWT_SECRET`。請勿提交 `server/.env`。開發環境未設定金鑰或沿用舊版範例值時，API 會使用暫時金鑰，重啟後須重新登入。
+
+### 2. 啟動資料庫
+
+```powershell
+docker compose up -d --wait mysql
+```
+
+第一次使用空資料卷時，MySQL 會依序執行 [init.sql](server/sql/init.sql) 和 [seed.sql](server/sql/seed.sql)，建立 8 張資料表、3 個員工帳號、4 張餐桌、3 個分類及 6 道餐點。歷史訂單 `demo_history.sql` 不會自動匯入。
+
+**若已有舊資料卷**，Docker 會沿用原資料。更新程式後，先確認 `server/.env` 指向正確的資料庫，再於啟動 API 前執行一次結構更新。
+
+```powershell
+npm --prefix server run db:migrate
+```
+
+`db:migrate` 可重複執行，會補建員工登入紀錄表、送單識別碼、扣庫存紀錄與唯一索引。若同一張訂單已有多筆付款，程式會停止並提示核對帳務，不會刪除交易。需要一併補齊初始資料時，可執行 `npm --prefix server run db:init`，它會先更新結構，再執行 `seed.sql`。兩個指令都不需要刪除資料卷。
+
+升級會將舊版示範帳號尚未設定的密碼欄位轉成 bcrypt 雜湊，並替仍用舊版固定連結的空桌產生隨機桌次。已設定的密碼、用餐中的桌次、歷史訂單與付款保持原樣。升級後請重新登入，從外場工作台取得最新的點餐連結。
+
+### 3. 啟動前後端
+
+開兩個終端機，分別執行後端與前端指令。
+
+```powershell
+npm --prefix server run dev
+```
+
+```powershell
+npm --prefix client run dev
+```
+
+開啟 [首頁](http://localhost:5173/) 或 [三端展示](http://localhost:5173/demo)。[API 健康檢查](http://localhost:4000/api/health) 應回傳 `status: ok`，再開啟 [透過前端代理取得的菜單](http://localhost:5173/api/menu)，確認 API 能讀取 MySQL。
+
+前端預設將 `/api` 與 `/socket.io` 轉送到 `http://localhost:4000`。若更改後端的 `PORT`，請在啟動前端的終端機設定對應的 `$env:API_TARGET`，例如 `$env:API_TARGET = 'http://localhost:4100'`。
+
+## 建置與本機預覽
+
+```powershell
+npm --prefix server run lint
+npm --prefix server run typecheck
+npm --prefix server run build
+npm --prefix client run lint -- --max-warnings 0
+npm --prefix client run build
+```
+
+保持資料庫運行，先停止同一連接埠上的開發伺服器。分別在兩個終端機執行 `npm --prefix server start` 和 `npm --prefix client run preview`。後端執行 `server/dist/index.js`，前端預覽 `client/dist`，預設網址為 [http://localhost:4173](http://localhost:4173/)。
+
+### 前端載入與效能檢查
+
+[路由](client/src/App.tsx)使用 React.lazy 分開載入顧客點餐、廚房、收銀、後台與三端展示。員工通過登入驗證才載入相應工作台。React 和路由套件共用可快取的檔案，跨頁共用的圖示由 [Vite](client/vite.config.ts) 合併。三端展示包含三個 iframe，各自載入對應的頁面。
+
+後台只在所選期間有交易時載入 [Recharts 圖表](client/src/pages/admin/SalesChart.tsx)。等待圖表時仍能查閱營收、展開明細及匯出 CSV。若部署後舊檔案已失效，畫面會提供重新載入按鈕，保留原本的網址和桌次參數。
+
+```powershell
+npm --prefix client run test:bundle
+```
+
+這個指令會建置前端，依 Vite manifest 加總各頁未快取時需要的 JavaScript，包含預載框架和共用檔案。同一檔案只算一次，另列逐檔 gzip 後的合計。專案的回歸檢查限制每個 JS 檔案最多 500 kB、首頁合計最多 300 kB、各頁載入圖表前最多 450 kB。展示外框與各 iframe 分開計算。以上數字不含 CSS、API 回應或網路延遲。
+
+## 登入與權限
+
+本機示範帳號的初始密碼為 `123456`。每個帳號只可使用自己的工作台。首頁不會公開所有餐桌的點餐連結。
+
+| 身分 | 入口 | 示範帳號 | 允許的操作 |
+| --- | --- | --- | --- |
+| 顧客 | 桌上 QR Code | 免員工登入 | 查看菜單，持有效桌次可點餐、加點及查看同桌訂單 |
+| 廚房 | [廚房看板](http://localhost:5173/kitchen) | `chef` | 讀取待處理訂單、接單、通知製作完成 |
+| 外場 | [收銀工作台](http://localhost:5173/pos) | `cashier` | 查看桌況與點餐連結、取消、確認送餐、結帳、清桌 |
+| 老闆 | [營運後台](http://localhost:5173/admin) | `boss` | 管理菜單和庫存、查看報表與收銀人員紀錄、匯出 CSV |
+
+### 面試展示
+
+1. 在 [三端展示](http://localhost:5173/demo) 登入 `cashier`，再於中間的廚房畫面登入 `chef`。同一個瀏覽器可同時保留各角色的登入。
+2. 左側顧客送單，中間廚房依序按「開始製作」與「製作完成」，右側外場按「確認送餐」，輸入實收金額後結帳。收據會顯示實際登入的收銀員。
+3. 清桌後點「重新掃碼」取得新的顧客頁。開啟老闆後台登入 `boss`，在「收銀人員紀錄」核對各收銀員的已結帳訂單數和營收。CSV 會列出每筆收銀帳號與姓名。升級前沒有記錄收銀員的付款會標為「未記錄」。
+4. 各工作台分別登出。若使用共用電腦，離開前請確認所有已開啟角色都已登出。
+
+### API 與即時連線
+
+- 瀏覽器登入使用 `POST /api/auth/login`，同源請求帶入 `X-Staff-Role` 選擇工作台。伺服器核對職務後設定分角色的 HttpOnly、SameSite=Strict Cookie。後續操作帶入 `X-Staff-Session` 核對原登入，避免換班後舊頁面以新同事身分收款。Cookie 屬性可參考 [OWASP 工作階段管理指引](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)。
+- API 工具可用 JSON 傳入 `username`、`password` 登入，省略工作台標頭以取得 Bearer token。以 `Authorization: Bearer <token>` 呼叫受保護的 API。`GET /api/auth/me` 查看目前登入，`POST /api/auth/logout` 撤銷當次登入。未登入或憑證失效回傳 401，職務不符回傳 403。
+- 員工登入有效期為 8 小時。API 與 [Socket.IO 連線中介層](https://socket.io/docs/v4/middlewares/) 都會檢查 JWT、登入紀錄、帳號啟用狀態和職務。廚房只可加入 `kitchen`，收銀只可加入 `pos`。顧客須以桌號及桌次識別碼驗證，只能訂閱該次用餐。登出會關閉當次登入的即時連線，作法可參考 [OWASP WebSocket 指引](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html)。
+- 新付款的 `payments.cashier_id` 取自伺服器驗證過的收銀員。同桌合併結帳時每筆付款都會記錄同一人，客戶端提供的收銀員欄位不會被採用。
+
+本專案預設供本機展示。正式環境請設定 `NODE_ENV=production`、獨立的隨機 `JWT_SECRET`（至少 32 字元），透過 HTTPS 同源代理並保留原始 Host。正式模式會啟用 Secure Cookie、拒絕舊版範例金鑰和短於 8 字元的密碼。部署前請更換示範帳號的密碼或停用這些帳號，並更換資料庫預設密碼。
+
+## 點餐與結帳規則
+
+本專案採用餐後整桌付款。每次加點都建立一張新訂單，同一桌次可以合併結帳。
+
+| 操作 | 狀態變化 | 庫存與帳務 |
+| --- | --- | --- |
+| 顧客送單 | 建立 `PENDING` | 依送單當下的資料庫售價記錄明細。限量餐點扣庫存，任一品項售罄、停售或改價時整單不成立。 |
+| 廚房接單、完成製作 | `PENDING → PREPARING → READY` | 依序更新整單和所有明細。 |
+| 外場取消整單 | `PENDING` 或 `PREPARING` 轉為 `CANCELLED` | 待接單才回補已扣的限量庫存，已開始製作則視為耗用。取消單保留在顧客紀錄，不計入帳單。 |
+| 確認送餐 | `READY → SERVED` | 全桌未結訂單都已上菜後才能收款。 |
+| 外場合併結帳 | `SERVED → PAID` | 每張訂單只記一次付款，明細保留 `SERVED`。現金找零只記在第一筆付款，桌況改為待清潔。 |
+| 清桌 | 桌況改為 `AVAILABLE` | 確認沒有未付款訂單，換發新桌次識別碼，舊點餐連結立即失效。全桌訂單都取消時可直接清桌，也能留在原桌次重新點餐。 |
+
+舊版訂單沒有記錄當時是否扣庫存，取消舊版待接單時依餐點目前是否限量判斷。信用卡和 LINE Pay 只記錄付款方式與金額，尚未串接外部金流。
+
+### 多人操作與重試
+
+- 送單帶入同桌次唯一的 `requestId` 和每項的 `expectedUnitPrice`。逾時重試沿用同一識別碼與內容，伺服器回傳原單。主動加點使用新識別碼。
+- 同桌操作先鎖定桌位，再核對桌次、訂單及餐點。狀態更新帶入 `expectedStatus`，取消時必填。老闆調整庫存需帶入原值 `expectedStock`，不限量傳 `null`。
+- 收銀端送出 `sessionToken`、`orderIds`、`expectedTotal`、`method`、`amountPaid`。伺服器以分為單位比對最新帳單，現金不得少收，非現金須等於應付金額。清桌也必須帶入 `sessionToken`。
+- 若操作期間有人加點、結帳、改價或變更庫存，資料衝突會回傳 HTTP 409。請重新核對最新畫面。Socket.IO 在交易成功後通知各端，重連時重新讀取目前狀態。
+
+## 營運報表與對帳
+
+老闆後台的數字、圖表與 CSV 都以台灣時間（UTC+8）的付款時間為準。近 7 天包含今天及往前 6 天，近 30 天和近 90 天同理。起始日從 00:00:00 算起，截止到畫面顯示的查詢時間。跨日訂單歸在結帳日。日期與時段沒有付款時以零補齊，展開圖表下方的明細即可查詢各列。
+
+| 指標 | 計算方式 |
+| --- | --- |
+| 區間總營收 | 只計入有付款紀錄的 `PAID` 訂單，每筆加總一次 `payments.amount_due`。現金找零不會增加營收。 |
+| 已結帳訂單數、平均每筆訂單金額 | 合併付款仍按訂單逐筆計算。零元單列入筆數，平均金額用總營收除以筆數並四捨五入至分。 |
+| 累計售出餐點、熱銷排行 | 排除取消明細，依品項 ID 統計份數和當時單價乘以數量的金額。前八名依份數、銷售金額及品項 ID 排序。 |
+| 結帳時段分布 | 同一區間按結帳小時分為 24 組，圖上顯示筆數，明細另列營收。 |
+| 付款方式、收銀人員 | 分別統計訂單筆數及應付金額。付款方式佔比依營收計算並保留一位小數，有營收時加總為 100%。 |
+
+已登入的老闆工作台收到收款通知、重新連線或跨過台灣午夜後會重新查詢。若匯出前帳務已變動，系統會拒絕匯出舊版本並更新報表，請確認後再按一次匯出。
+
+CSV 含 UTF-8 BOM，每筆訂單一列。核對各列的「應付金額」是否等於「實收金額」減「找零金額」，並比對「訂單金額」與「餐點小計」。有差異時畫面會提示異常筆數，CSV 另列應付與餐點的差額。歷史資料不會因查詢而被修改。
+
+## GitHub Actions 持續整合
+
+[CI 工作流程](.github/workflows/ci.yml)會在每次 push 以及 PR 開啟、更新提交或重新開啟時執行。已有 PR 的分支再次 push 時會看到兩筆紀錄，分別檢查分支提交與 PR 合併後的版本。可在 [Actions](https://github.com/ChungAlan/restaurant-pos-system/actions/workflows/ci.yml) 或 PR 的 Checks 查看各步驟結果。
+
+工作流程在 Ubuntu 24.04 上執行，使用 Node.js 24 和唯讀的儲存庫權限。兩份 `package-lock.json` 決定 npm 下載快取，前後端各用 `npm ci` 安裝。任何一步失敗都會讓本次檢查失敗。
+
+| 檢查 | 執行內容 |
+| --- | --- |
+| 程式碼 | 前端 ESLint、後端 Oxlint，涵蓋原始碼及測試，並執行後端 TypeScript 型別檢查 |
+| 建置 | 後端編譯到 `server/dist`，前端 `test:bundle` 執行 TypeScript、Vite 建置和 JS 大小檢查 |
+| 整合測試 | 預先下載 `mysql:8.0`，以暫存資料庫驗證訂單、權限、即時通知、報表與對帳 |
+| 瀏覽器測試 | 安裝 Playwright 對應的 Chromium，執行 `test:browser`，直接測試前一步產生的 `client/dist` 和 manifest |
+
+測試會產生暫時的資料庫密碼與 JWT 金鑰，無須設定 GitHub Secrets 或建立 `.env`。本機重跑時，先完成前後端安裝並啟動 Docker，再執行以下指令。`test:e2e` 會依序執行 `test:bundle` 和 `test:browser`。
+
+```powershell
+npm --prefix client run lint -- --max-warnings 0
+npm --prefix server run lint
+npm --prefix server run typecheck
+npm --prefix server run build
+npm --prefix server test
+npm --prefix client run test:e2e
+```
+
+## 整合測試
+
+安裝前後端依賴並啟動 Docker 後，在專案根目錄執行以下指令。無須先開啟開發伺服器。
+
+```powershell
+npm --prefix server test
+```
+
+[訂單整合測試](server/test/orders.test.mjs)與[報表整合測試](server/test/analytics.test.mjs)各自建立獨立的 `mysql:8.0` 暫存容器，以隨機本機連接埠啟動 API 和 Socket.IO，結束後移除容器。測試涵蓋重複送單、搶最後一份、整單回滾、取消與接單競爭、調整庫存、合併收款、加點與結帳競爭、清桌和斷線重連。測試資料不會寫入開發資料庫。
+
+報表測試將 MySQL 時區設為 UTC，以固定時間驗證台灣午夜、閏日與跨年邊界，並逐筆比對營收、圖表、收銀明細、歷史示範資料及 CSV 內容。
+
+權限測試涵蓋各角色的允許與拒絕情境、跨桌訂閱、登出、過期、停用、換班、收銀員歸屬及報表匯出。
+
+### 正式建置的瀏覽器測試
+
+安裝前後端依賴後，啟動 Docker 並執行以下指令。Windows 預設使用已安裝的 Microsoft Edge。可用 `$env:PLAYWRIGHT_CHANNEL = 'chrome'` 改用已安裝的 Chrome。其他平台預設使用 Playwright 的 Chromium，可先在 `client` 目錄執行 `npx playwright install chromium`。
+
+```powershell
+npm --prefix client run test:e2e
+```
+
+指令會先執行 `test:bundle`，再以 Vite 預覽正式產物，將 API 與 Socket.IO 指向獨立的 MySQL 測試環境。[瀏覽器測試](client/test/production.test.mjs)會核對各角色實際請求的分頁檔案，操作手機尺寸的點餐頁、廚房、收銀、老闆後台及三端展示。測試結束後會關閉瀏覽器與測試服務並移除暫存容器。

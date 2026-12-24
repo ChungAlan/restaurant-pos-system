@@ -18,8 +18,9 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { socket } from '../../lib/socket';
-import type { CheckoutReceipt, PosTable, TableStatus } from '../../types';
+import { useStaff } from '../../lib/staff';
+import { useLatestRequest } from '../../lib/useLatestRequest';
+import type { CheckoutReceipt, OrderRecord, PosTable, TableStatus } from '../../types';
 
 const TABLE_STATUS_STYLE: Record<
   TableStatus,
@@ -55,16 +56,21 @@ const PAYMENT_METHOD_LABEL: Record<'CASH' | 'CARD' | 'LINE_PAY', string> = {
   LINE_PAY: 'LINE Pay',
 };
 
+function billKey(table: PosTable) {
+  return [table.id, table.session_token, table.unpaid_total, ...table.orders.map((o) => o.id)].join(':');
+}
+
 export default function PosCashierPage() {
+  const { user, api, socket, logout } = useStaff();
   const [tables, setTables] = useState<PosTable[]>([]);
   const [selectedTableId, setSelectedTableId] = useState<number | null>(null);
   const [isConnected, setIsConnected] = useState(() => socket.connected);
 
   // 收銀結帳表單狀態
-  const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'CARD' | 'LINE_PAY'>('CASH');
-  const [cashInput, setCashInput] = useState('');
+  const [payment, setPayment] = useState<{ key: string; method: CheckoutReceipt['method']; cash: string }>();
+  const beginFetch = useLatestRequest();
   const [submitting, setSubmitting] = useState(false);
-  const [lastReceipt, setLastReceipt] = useState<CheckoutReceipt | null>(null);
+  const [lastReceipt, setLastReceipt] = useState<(CheckoutReceipt & { session: string }) | null>(null);
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -89,8 +95,12 @@ export default function PosCashierPage() {
   }, []);
 
   const fetchTables = useCallback(async () => {
+    const signal = beginFetch();
     try {
-      const res = await axios.get<{ tables: PosTable[] }>('/api/pos/tables');
+      const res = await api.get<{ tables: PosTable[] }>('/api/pos/tables', { signal });
+      if (signal.aborted) {
+        return;
+      }
       const nextTables = res.data.tables || [];
       setTables(nextTables);
       setSelectedTableId((prev) => {
@@ -100,25 +110,18 @@ export default function PosCashierPage() {
         return nextTables[0]?.id ?? null;
       });
     } catch (err) {
-      console.error('Failed to fetch POS tables:', err);
+      if (!signal.aborted) {
+        console.error('Failed to fetch POS tables:', err);
+        showToast('桌況更新失敗，請重新整理再操作');
+      }
     }
-  }, []);
+  }, [api, beginFetch, showToast]);
 
   // 初次載入與 Socket.IO 即時同步
   useEffect(() => {
-    let cancelled = false;
-
-    async function init() {
-      if (cancelled) return;
-      await fetchTables();
-    }
-
-    init();
-
     const handleConnect = () => {
       setIsConnected(true);
-      socket.emit('join_room', 'pos');
-      fetchTables();
+      socket.emit('join_room', 'pos', fetchTables);
     };
 
     const handleDisconnect = () => {
@@ -135,21 +138,17 @@ export default function PosCashierPage() {
     socket.on('order_status_updated', handleRealtimeRefresh);
     socket.on('table_updated', handleRealtimeRefresh);
 
-    if (socket.connected) {
-      socket.emit('join_room', 'pos');
-    } else {
-      socket.connect();
-    }
+    socket.on('connect_error', handleRealtimeRefresh);
 
     return () => {
-      cancelled = true;
       socket.off('connect', handleConnect);
+      socket.off('connect_error', handleRealtimeRefresh);
       socket.off('disconnect', handleDisconnect);
       socket.off('new_order', handleRealtimeRefresh);
       socket.off('order_status_updated', handleRealtimeRefresh);
       socket.off('table_updated', handleRealtimeRefresh);
     };
-  }, [fetchTables]);
+  }, [fetchTables, socket]);
 
   const selectedTable = useMemo(
     () => tables.find((t) => t.id === selectedTableId) || null,
@@ -166,85 +165,95 @@ export default function PosCashierPage() {
     };
   }, [tables]);
 
-  // 找零即時試算
-  const parsedCash = Number(cashInput);
+  // 桌次或訂單清單變動時，不沿用舊帳單的付款方式及實收金額。
+  const key = selectedTable ? billKey(selectedTable) : '';
   const unpaidTotal = selectedTable?.unpaid_total ?? 0;
-  const isCashValid =
-    paymentMethod !== 'CASH' ||
-    (cashInput.trim() !== '' && Number.isFinite(parsedCash) && parsedCash >= unpaidTotal);
-  const changePreview =
-    paymentMethod === 'CASH' && isCashValid
-      ? Math.round((parsedCash - unpaidTotal) * 100) / 100
-      : 0;
+  const canCheckout = selectedTable && selectedTable.order_count > 0 &&
+    selectedTable.orders.every((order) => order.status === 'SERVED');
+  const paymentMethod = payment?.key === key ? payment.method : 'CASH';
+  const cashInput = payment?.key === key ? payment.cash : unpaidTotal === 0 ? '0' : '';
+  const setCashInput = (cash: string) => setPayment({ key, method: 'CASH', cash });
+  const parsedCash = Number(cashInput);
+  const validAmount = cashInput.trim() !== '' && Number.isFinite(parsedCash) && parsedCash >= 0 &&
+    parsedCash <= 99_999_999.99 && Math.round(parsedCash * 100) / 100 === parsedCash;
+  const isCashValid = paymentMethod !== 'CASH' || (validAmount && parsedCash >= unpaidTotal);
+  const changePreview = paymentMethod === 'CASH' && isCashValid
+    ? (Math.round(parsedCash * 100) - Math.round(unpaidTotal * 100)) / 100 : 0;
 
   const handleSelectTable = (table: PosTable) => {
     setSelectedTableId(table.id);
-    setPaymentMethod('CASH');
-    setCashInput(table.unpaid_total > 0 ? String(table.unpaid_total) : '');
+    setPayment({ key: billKey(table), method: 'CASH', cash: String(table.unpaid_total) });
     setLastReceipt(null);
   };
 
-  const handleMarkServed = async (orderId: number) => {
+  const handleOrderAction = async (order: OrderRecord, status: 'SERVED' | 'CANCELLED') => {
+    if (submitting) {
+      return;
+    }
+    if (status === 'CANCELLED') {
+      const warning = order.status === 'PENDING' ? '未開工的限量品項將回補庫存。' : '餐點已開始製作，不會回補庫存。';
+      if (!window.confirm(`確定取消 ${order.order_no} 整筆訂單？${warning}`)) {
+        return;
+      }
+    }
+    setSubmitting(true);
     try {
-      await axios.patch(`/api/orders/${orderId}/status`, { status: 'SERVED' });
-      showToast('已標記為上菜完成');
-      await fetchTables();
+      await api.patch(`/api/orders/${order.id}/status`, { status, expectedStatus: order.status });
+      showToast(status === 'SERVED' ? '已標記為上菜完成' : '已取消訂單');
     } catch (err) {
-      console.error('Mark served failed:', err);
-      showToast('更新上菜狀態失敗');
+      showToast(axios.isAxiosError(err) && err.response?.data?.message || '請核對最新訂單狀態');
+    } finally {
+      await fetchTables();
+      setSubmitting(false);
     }
   };
 
   const handleCheckout = async () => {
-    if (!selectedTable || selectedTable.unpaid_total <= 0 || submitting) return;
-    if (!isCashValid) {
-      showToast('請輸入大於或等於應付總額的現金金額');
+    if (!selectedTable || !canCheckout || !isCashValid || submitting) {
       return;
     }
-
+    const summary = `${selectedTable.table_code} 桌，共 ${selectedTable.order_count} 筆，應付 NT$ ${unpaidTotal}`;
+    if (!window.confirm(`${summary}，確認以${PAYMENT_METHOD_LABEL[paymentMethod]}結帳？`)) {
+      return;
+    }
     setSubmitting(true);
     try {
-      const res = await axios.post<{ message: string; receipt: CheckoutReceipt }>(
+      const res = await api.post<{ message: string; receipt: CheckoutReceipt }>(
         `/api/pos/tables/${selectedTable.id}/checkout`,
         {
+          sessionToken: selectedTable.session_token,
+          orderIds: selectedTable.orders.map((order) => order.id),
+          expectedTotal: unpaidTotal,
           method: paymentMethod,
-          amountPaid: paymentMethod === 'CASH' ? parsedCash : selectedTable.unpaid_total,
+          amountPaid: paymentMethod === 'CASH' ? parsedCash : unpaidTotal,
         }
       );
-
-      setLastReceipt(res.data.receipt);
-      setCashInput('');
+      setLastReceipt({ ...res.data.receipt, session: selectedTable.session_token });
       showToast(res.data.message);
-      await fetchTables();
     } catch (err) {
-      if (axios.isAxiosError(err) && err.response?.data?.message) {
-        showToast(err.response.data.message);
-      } else {
-        showToast('結帳失敗，請稍後再試');
-      }
+      showToast(axios.isAxiosError(err) && err.response?.data?.message || '未收到結帳確認，請先核對帳單');
     } finally {
+      setPayment(undefined);
+      await fetchTables();
       setSubmitting(false);
     }
   };
 
   const handleClearTable = async () => {
-    if (!selectedTable || submitting) return;
+    if (!selectedTable || submitting) {
+      return;
+    }
     setSubmitting(true);
     try {
-      const res = await axios.post<{ message: string }>(
-        `/api/pos/tables/${selectedTable.id}/clear`
+      const res = await api.post<{ message: string }>(
+        `/api/pos/tables/${selectedTable.id}/clear`, { sessionToken: selectedTable.session_token }
       );
       setLastReceipt(null);
-      setCashInput('');
       showToast(res.data.message);
-      await fetchTables();
     } catch (err) {
-      if (axios.isAxiosError(err) && err.response?.data?.message) {
-        showToast(err.response.data.message);
-      } else {
-        showToast('清桌失敗，請稍後再試');
-      }
+      showToast(axios.isAxiosError(err) && err.response?.data?.message || '請確認最新桌況');
     } finally {
+      await fetchTables();
       setSubmitting(false);
     }
   };
@@ -273,7 +282,7 @@ export default function PosCashierPage() {
           <div>
             <h1 className="text-xl font-bold text-slate-900">外場收銀 POS 與桌位管理</h1>
             <p className="text-xs text-slate-500">
-              即時桌況監控、同桌合併結帳找零、清桌重置 QR Code
+              收銀員 {user.displayName}（{user.username}）
             </p>
           </div>
         </div>
@@ -313,6 +322,9 @@ export default function PosCashierPage() {
             <RefreshCw className="w-3.5 h-3.5" />
             刷新
           </button>
+          <button onClick={logout} className="rounded-xl px-3 py-2 bg-rose-50 text-rose-700 hover:bg-rose-100">
+            登出
+          </button>
         </div>
       </header>
 
@@ -333,6 +345,7 @@ export default function PosCashierPage() {
               return (
                 <button
                   key={table.id}
+                  disabled={submitting}
                   onClick={() => handleSelectTable(table)}
                   className={`text-left rounded-3xl border-2 p-5 transition relative shadow-xs ${
                     style.card
@@ -419,13 +432,17 @@ export default function PosCashierPage() {
 
               <div className="p-5 space-y-5">
                 {/* 剛完成結帳的收據回執 */}
-                {lastReceipt && lastReceipt.tableCode === selectedTable.table_code && (
+                {lastReceipt && lastReceipt.session === selectedTable.session_token && lastReceipt.tableCode === selectedTable.table_code && (
                   <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 space-y-2">
                     <div className="flex items-center gap-2 text-emerald-800 font-bold">
                       <CheckCircle2 className="w-5 h-5" />
                       <span>結帳完成收據（合併 {lastReceipt.orderCount} 筆訂單）</span>
                     </div>
                     <div className="text-sm text-emerald-900 space-y-1">
+                      <div className="flex justify-between">
+                        <span>收銀員</span>
+                        <span className="font-semibold">{lastReceipt.cashier.displayName}（{lastReceipt.cashier.username}）</span>
+                      </div>
                       <div className="flex justify-between">
                         <span>付款方式</span>
                         <span className="font-semibold">
@@ -454,7 +471,7 @@ export default function PosCashierPage() {
                     <h3 className="text-sm font-bold text-slate-700">
                       本次用餐帳單明細（{selectedTable.order_count} 筆）
                     </h3>
-                    {selectedTable.unpaid_total > 0 && (
+                    {selectedTable.order_count > 0 && (
                       <span className="text-xs text-slate-500">結帳時將自動合併計算</span>
                     )}
                   </div>
@@ -463,7 +480,9 @@ export default function PosCashierPage() {
                     <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-6 text-center text-sm text-slate-400">
                       {selectedTable.status === 'NEEDS_CLEANING'
                         ? '本桌帳單皆已結清，請點擊下方按鈕完成清桌並重置 QR Code。'
-                        : '此桌目前沒有進行中的訂單。'}
+                        : selectedTable.status === 'OCCUPIED'
+                            ? '本桌訂單已全部取消，可以重新點餐或直接清桌。'
+                            : '此桌目前沒有進行中的訂單。'}
                     </div>
                   ) : (
                     <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
@@ -479,7 +498,7 @@ export default function PosCashierPage() {
                           >
                             <div className="flex items-center justify-between">
                               <div className="flex items-center gap-2">
-                                <span className="text-xs font-mono text-slate-500">
+                                <span className="break-all text-xs font-mono text-slate-500">
                                   {order.order_no}
                                 </span>
                                 <span className="text-xs text-slate-400">
@@ -492,9 +511,19 @@ export default function PosCashierPage() {
                                 >
                                   {badge.text}
                                 </span>
+                                {(order.status === 'PENDING' || order.status === 'PREPARING') && (
+                                  <button
+                                    disabled={submitting}
+                                    onClick={() => handleOrderAction(order, 'CANCELLED')}
+                                    className="text-xs font-bold px-2 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100"
+                                  >
+                                    取消整單
+                                  </button>
+                                )}
                                 {order.status === 'READY' && (
                                   <button
-                                    onClick={() => handleMarkServed(order.id)}
+                                    disabled={submitting}
+                                    onClick={() => handleOrderAction(order, 'SERVED')}
                                     className="text-xs font-bold px-2 py-0.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition"
                                   >
                                     確認送餐
@@ -513,7 +542,7 @@ export default function PosCashierPage() {
                                     {item.item_name_snapshot} × {item.quantity}
                                   </span>
                                   <span className="font-medium">
-                                    NT$ {Number(item.unit_price_snapshot) * item.quantity}
+                                    NT$ {Math.round(Number(item.unit_price_snapshot) * 100) * item.quantity / 100}
                                   </span>
                                 </li>
                               ))}
@@ -532,7 +561,7 @@ export default function PosCashierPage() {
                 </div>
 
                 {/* 區塊 A：合併結帳操作區 */}
-                {selectedTable.unpaid_total > 0 && (
+                {selectedTable.order_count > 0 && (
                   <div className="pt-4 border-t border-slate-200 space-y-4">
                     <div className="flex items-center justify-between">
                       <span className="text-base font-bold text-slate-700">合併應付總計</span>
@@ -549,17 +578,12 @@ export default function PosCashierPage() {
                           { key: 'CARD', label: '信用卡', icon: CreditCard },
                           { key: 'LINE_PAY', label: 'LINE Pay', icon: Smartphone },
                         ] as const
-                      ).map(({ key, label, icon: Icon }) => (
+                      ).map(({ key: method, label, icon: Icon }) => (
                         <button
-                          key={key}
-                          onClick={() => {
-                            setPaymentMethod(key);
-                            if (key === 'CASH' && !cashInput) {
-                              setCashInput(String(selectedTable.unpaid_total));
-                            }
-                          }}
+                          key={method}
+                          onClick={() => setPayment({ key, method, cash: cashInput || String(unpaidTotal) })}
                           className={`py-2.5 px-3 rounded-xl border text-sm font-bold flex items-center justify-center gap-1.5 transition ${
-                            paymentMethod === key
+                            paymentMethod === method
                               ? 'bg-slate-900 text-white border-slate-900'
                               : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                           }`}
@@ -580,6 +604,7 @@ export default function PosCashierPage() {
                           <input
                             type="number"
                             min={0}
+                            step="0.01"
                             value={cashInput}
                             onChange={(e) => setCashInput(e.target.value)}
                             placeholder={`至少 ${selectedTable.unpaid_total}`}
@@ -617,15 +642,9 @@ export default function PosCashierPage() {
                             </span>
                           ) : (
                             <span className="text-sm font-bold text-rose-500">
-                              金額不足（差 NT${' '}
-                              {Math.max(
-                                0,
-                                Math.round(
-                                  (selectedTable.unpaid_total - (Number.isFinite(parsedCash) ? parsedCash : 0)) *
-                                    100
-                                ) / 100
-                              )}
-                              ）
+                              {validAmount
+                                ? `金額不足（差 NT$ ${Math.round((unpaidTotal - parsedCash) * 100) / 100}）`
+                                : '請輸入有效金額，最多兩位小數'}
                             </span>
                           )}
                         </div>
@@ -634,18 +653,20 @@ export default function PosCashierPage() {
 
                     <button
                       onClick={handleCheckout}
-                      disabled={submitting || !isCashValid}
+                      disabled={submitting || !canCheckout || !isCashValid}
                       className="w-full py-3.5 rounded-2xl bg-orange-500 hover:bg-orange-600 disabled:bg-slate-300 text-white font-bold text-base shadow-sm transition"
                     >
-                      {submitting
-                        ? '結帳處理中...'
-                        : `確認結帳（合併 ${selectedTable.order_count} 筆訂單）`}
+                      {!canCheckout
+                        ? '所有餐點上菜後即可結帳'
+                        : submitting
+                          ? '處理中...'
+                          : `確認結帳（合併 ${selectedTable.order_count} 筆訂單）`}
                     </button>
                   </div>
                 )}
 
                 {/* 區塊 B：清桌與重置 QR Code Token */}
-                {selectedTable.unpaid_total === 0 && selectedTable.status !== 'AVAILABLE' && (
+                {selectedTable.order_count === 0 && selectedTable.status !== 'AVAILABLE' && (
                   <div className="pt-4 border-t border-slate-200 space-y-3">
                     <div className="rounded-2xl bg-sky-50 border border-sky-200 p-3.5 text-xs text-sky-800 flex items-start gap-2">
                       <Sparkles className="w-4 h-4 shrink-0 mt-0.5 text-sky-600" />

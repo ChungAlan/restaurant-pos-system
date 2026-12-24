@@ -15,7 +15,8 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { socket } from '../../lib/socket';
+import { useStaff } from '../../lib/staff';
+import { useLatestRequest } from '../../lib/useLatestRequest';
 import type { OrderRecord } from '../../types';
 
 // 用瀏覽器原生 Web Audio API 產生兩音階「叮咚」提示音，免外部音檔
@@ -48,6 +49,7 @@ function playNewOrderChime() {
 }
 
 export default function KitchenKdsPage() {
+  const { user, api, socket, logout } = useStaff();
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [isConnected, setIsConnected] = useState(socket.connected);
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -59,14 +61,20 @@ export default function KitchenKdsPage() {
     soundEnabledRef.current = soundEnabled;
   }, [soundEnabled]);
 
+  const beginFetch = useLatestRequest();
   const fetchActiveOrders = useCallback(async () => {
+    const signal = beginFetch();
     try {
-      const res = await axios.get<{ orders: OrderRecord[] }>('/api/orders/active');
-      setOrders(res.data.orders || []);
+      const res = await api.get<{ orders: OrderRecord[] }>('/api/orders/active', { signal });
+      if (!signal.aborted) {
+        setOrders(res.data.orders || []);
+      }
     } catch (err) {
-      console.error('Failed to fetch KDS orders:', err);
+      if (!signal.aborted) {
+        console.error('Failed to fetch KDS orders:', err);
+      }
     }
-  }, []);
+  }, [api, beginFetch]);
 
   // 每 5 秒刷新一次等待時間顯示
   useEffect(() => {
@@ -78,62 +86,47 @@ export default function KitchenKdsPage() {
   useEffect(() => {
     const handleConnect = () => {
       setIsConnected(true);
-      socket.emit('join_room', 'kitchen');
-      fetchActiveOrders(); // 首次進頁或斷網重連時，同步最新訂單避免漏單
+      // 先確認已加入，再補抓斷線期間的訂單，避免訂閱前的空窗。
+      socket.emit('join_room', 'kitchen', fetchActiveOrders);
     };
 
     const handleDisconnect = () => {
       setIsConnected(false);
     };
 
-    const handleNewOrder = (newOrder: OrderRecord) => {
-      setOrders((prev) => {
-        if (prev.some((o) => o.id === newOrder.id)) return prev;
-        return [...prev, newOrder];
-      });
+    // 並行操作時，依最新的伺服器快照呈現，避免舊回應蓋過新單或讓取消單復活。
+    const handleNewOrder = () => {
+      void fetchActiveOrders();
       if (soundEnabledRef.current) {
         playNewOrderChime();
       }
     };
 
-    const handleStatusUpdated = (payload: { orderId: number; status: OrderRecord['status'] }) => {
-      setOrders((prev) => {
-        if (payload.status === 'SERVED' || payload.status === 'CANCELLED' || payload.status === 'PAID') {
-          return prev.filter((o) => o.id !== payload.orderId);
-        }
-        return prev.map((o) =>
-          o.id === payload.orderId ? { ...o, status: payload.status } : o
-        );
-      });
-    };
-
     socket.on('connect', handleConnect);
     socket.on('disconnect', handleDisconnect);
     socket.on('new_order', handleNewOrder);
-    socket.on('order_status_updated', handleStatusUpdated);
+    socket.on('order_status_updated', fetchActiveOrders);
 
-    if (socket.connected) {
-      handleConnect();
-    } else {
-      socket.connect();
-    }
+    socket.on('connect_error', fetchActiveOrders);
 
     return () => {
       socket.off('connect', handleConnect);
+      socket.off('connect_error', fetchActiveOrders);
       socket.off('disconnect', handleDisconnect);
       socket.off('new_order', handleNewOrder);
-      socket.off('order_status_updated', handleStatusUpdated);
+      socket.off('order_status_updated', fetchActiveOrders);
     };
-  }, [fetchActiveOrders]);
+  }, [fetchActiveOrders, socket]);
 
-  const handleChangeStatus = async (orderId: number, nextStatus: 'PREPARING' | 'READY' | 'SERVED') => {
-    setUpdatingId(orderId);
+  const handleChangeStatus = async (order: OrderRecord, nextStatus: 'PREPARING' | 'READY') => {
+    setUpdatingId(order.id);
     try {
-      await axios.patch(`/api/orders/${orderId}/status`, { status: nextStatus });
+      await api.patch(`/api/orders/${order.id}/status`, { status: nextStatus, expectedStatus: order.status });
     } catch (err) {
       console.error('Status update failed:', err);
-      alert('狀態更新失敗，請重試');
+      alert(axios.isAxiosError(err) && err.response?.data?.message || '請先核對最新的訂單狀態');
     } finally {
+      await fetchActiveOrders();
       setUpdatingId(null);
     }
   };
@@ -150,7 +143,7 @@ export default function KitchenKdsPage() {
   const renderOrderCard = (
     order: OrderRecord,
     actionLabel: string,
-    nextStatus: 'PREPARING' | 'READY' | 'SERVED',
+    nextStatus: 'PREPARING' | 'READY' | null,
     btnColor: string
   ) => {
     const waitMins = formatWaitMinutes(order.created_at);
@@ -170,7 +163,7 @@ export default function KitchenKdsPage() {
               {order.table_code || '外帶'}
             </span>
             <div>
-              <p className="text-xs font-mono text-slate-400">{order.order_no}</p>
+              <p className="break-all text-xs font-mono text-slate-400">{order.order_no}</p>
               <p className="text-xs text-slate-400">{dayjs(order.created_at).format('HH:mm:ss')}</p>
             </div>
           </div>
@@ -209,14 +202,17 @@ export default function KitchenKdsPage() {
           </div>
         )}
 
-        {/* 狀態推進按鈕 */}
-        <button
-          onClick={() => handleChangeStatus(order.id, nextStatus)}
-          disabled={updatingId === order.id}
-          className={`w-full py-3 rounded-xl font-bold text-base text-white transition disabled:opacity-50 ${btnColor}`}
-        >
-          {updatingId === order.id ? '更新中...' : actionLabel}
-        </button>
+        {nextStatus ? (
+          <button
+            onClick={() => handleChangeStatus(order, nextStatus)}
+            disabled={updatingId === order.id}
+            className={`w-full py-3 rounded-xl font-bold text-base text-white transition disabled:opacity-50 ${btnColor}`}
+          >
+            {updatingId === order.id ? '更新中...' : actionLabel}
+          </button>
+        ) : (
+          <p className="text-sm text-center font-semibold text-emerald-300">{actionLabel}</p>
+        )}
       </div>
     );
   };
@@ -236,11 +232,11 @@ export default function KitchenKdsPage() {
           <ChefHat className="w-7 h-7 text-orange-400" />
           <div>
             <h1 className="text-xl font-bold tracking-wide">廚房內場看板（KDS）</h1>
-            <p className="text-xs text-slate-400">即時接收顧客點餐與同步出餐進度</p>
+            <p className="text-xs text-slate-400">內場 {user.displayName}（{user.username}）</p>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           {/* 連線狀態指示燈 */}
           <span
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold ${
@@ -258,7 +254,9 @@ export default function KitchenKdsPage() {
             onClick={() => {
               const next = !soundEnabled;
               setSoundEnabled(next);
-              if (next) playNewOrderChime();
+              if (next) {
+                playNewOrderChime();
+              }
             }}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
               soundEnabled
@@ -277,6 +275,9 @@ export default function KitchenKdsPage() {
           >
             <RefreshCw className="w-3.5 h-3.5" />
             重新同步
+          </button>
+          <button onClick={logout} className="rounded-xl px-3 py-2 text-xs font-semibold bg-slate-800 text-rose-300 hover:bg-slate-700">
+            登出
           </button>
         </div>
       </header>
@@ -343,7 +344,7 @@ export default function KitchenKdsPage() {
               <p className="text-center text-slate-600 py-12 text-sm">所有餐點皆已出餐</p>
             ) : (
               readyOrders.map((o) =>
-                renderOrderCard(o, '確認已出餐（清除看板）', 'SERVED', 'bg-slate-600 hover:bg-slate-500')
+                renderOrderCard(o, '等待外場確認送餐', null, '')
               )
             )}
           </div>

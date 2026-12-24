@@ -1,96 +1,88 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
 import type { RowDataPacket } from 'mysql2';
-import { pool } from '../db.js'; // CommonJS 請改成 '../db'
+import type { Server } from 'socket.io';
+import { pool } from '../db.js';
 import {
-  authenticate,
-  getJwtSecret,
-  type AuthRequest,
-  type AuthUser,
-} from '../middleware/auth.js'; // CommonJS 請改成 '../middleware/auth'
+  authenticate, cookieName, isRole, issueSession, production, readStaffCookie,
+  sessionRoom, sessionSeconds, verifyStaff, type AuthRequest, type AuthUser,
+} from '../middleware/auth.js';
 
-interface UserRow extends RowDataPacket {
-  id: number;
-  username: string;
+interface UserRow extends RowDataPacket, AuthUser {
   password_hash: string;
-  display_name: string;
-  role: 'ADMIN' | 'KITCHEN' | 'CASHIER';
   is_active: number;
 }
 
-export function createAuthRouter() {
+const cookieOptions = {
+  httpOnly: true,
+  secure: production,
+  sameSite: 'strict',
+  path: '/',
+} as const;
+
+export function createAuthRouter(io: Server) {
   const router = Router();
 
-  // 員工登入並簽發 JWT（8 小時效期）
-  router.post('/auth/login', async (req, res) => {
-    const { username, password } = req.body as {
-      username?: string;
-      password?: string;
-    };
+  async function revoke(id: string) {
+    await pool.query('DELETE FROM staff_sessions WHERE id = ?', [id]);
+    io.in(sessionRoom(id)).disconnectSockets(true);
+  }
 
-    if (!username || !password) {
-      res.status(400).json({ message: '請輸入帳號與密碼' });
+  router.post('/auth/login', async (req, res) => {
+    const { username, password } = req.body ?? {};
+    const portal = req.get('X-Staff-Role');
+    if (typeof username !== 'string' || !username.trim() || username.length > 50 ||
+        typeof password !== 'string' || !password || Buffer.byteLength(password) > 72 ||
+        (portal !== undefined && !isRole(portal))) {
+      res.status(400).json({ message: '請確認登入入口、帳號和密碼格式' });
       return;
     }
 
-    try {
-      const [rows] = await pool.query<UserRow[]>(
-        `SELECT id, username, password_hash, display_name, role, is_active
-         FROM users
-         WHERE username = ?`,
-        [username.trim()]
-      );
-
-      if (rows.length === 0 || rows[0].is_active !== 1) {
-        res.status(401).json({ message: '帳號或密碼錯誤' });
-        return;
-      }
-
-      const user = rows[0];
-      let isPasswordValid = false;
-
-      // 首次使用種子帳號時，將預設密碼 123456 自動升級為 bcrypt 雜湊寫入 DB
-      if (user.password_hash === 'temp_hash_replace_later') {
-        if (password === '123456') {
-          const hashed = await bcrypt.hash(password, 10);
-          await pool.query('UPDATE users SET password_hash = ? WHERE id = ?', [
-            hashed,
-            user.id,
-          ]);
-          isPasswordValid = true;
-        }
-      } else {
-        isPasswordValid = await bcrypt.compare(password, user.password_hash);
-      }
-
-      if (!isPasswordValid) {
-        res.status(401).json({ message: '帳號或密碼錯誤' });
-        return;
-      }
-
-      const payload: AuthUser = {
-        id: user.id,
-        username: user.username,
-        displayName: user.display_name,
-        role: user.role,
-      };
-
-      const token = jwt.sign(payload, getJwtSecret(), { expiresIn: '8h' });
-
-      res.json({
-        token,
-        user: payload,
-      });
-    } catch (error) {
-      console.error('Login failed:', error);
-      res.status(500).json({ message: '登入失敗，請稍後再試' });
+    const [rows] = await pool.query<UserRow[]>(
+      `SELECT id, username, password_hash, display_name AS displayName, role, is_active
+       FROM users WHERE username = ?`, [username.trim()]
+    );
+    const [row] = rows;
+    // 正式部署前需更換示範帳號的短密碼。
+    if (!row || row.is_active !== 1 || (production && password.length < 8) ||
+        !await bcrypt.compare(password, row.password_hash)) {
+      res.status(401).json({ message: '帳號或密碼錯誤，或帳號已停用' });
+      return;
     }
+    if (portal !== undefined && portal !== row.role) {
+      res.status(403).json({ message: '此帳號沒有該工作台的權限' });
+      return;
+    }
+
+    const user: AuthUser = { id: row.id, username: row.username, displayName: row.displayName, role: row.role };
+    res.set('Cache-Control', 'no-store');
+    if (portal !== undefined) {
+      const previous = await verifyStaff(readStaffCookie(req.headers.cookie, user.role));
+      if (previous) {
+        await revoke(previous.id);
+      }
+    }
+    const { token, id } = await issueSession(user);
+    if (portal !== undefined) {
+      res.cookie(cookieName(user.role), token, { ...cookieOptions, maxAge: sessionSeconds * 1000 });
+      res.json({ user, sessionId: id });
+      return;
+    }
+    // 保留非瀏覽器 API 客戶端的 Bearer 登入方式。
+    res.json({ user, token });
   });
 
-  // 驗證目前登入身分
   router.get('/auth/me', authenticate, (req: AuthRequest, res) => {
-    res.json({ user: req.user });
+    res.json({ user: req.staff!.user, sessionId: req.staff!.id });
+  });
+
+  router.post('/auth/logout', authenticate, async (req: AuthRequest, res) => {
+    const staff = req.staff!;
+    await revoke(staff.id);
+    if (!req.get('Authorization')) {
+      res.clearCookie(cookieName(staff.user.role), cookieOptions);
+    }
+    res.sendStatus(204);
   });
 
   return router;

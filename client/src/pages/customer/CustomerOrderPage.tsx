@@ -12,32 +12,71 @@ import {
   CheckCircle2,
   AlertCircle,
 } from 'lucide-react';
-import { socket } from '../../lib/socket';
-import type { CartItem, Category, MenuItem, OrderRecord } from '../../types';
+import { createSocket } from '../../lib/socket';
+import { useLatestRequest } from '../../lib/useLatestRequest';
+import type { CartItem, Category, MenuItem, OrderRecord, TableStatus } from '../../types';
 
 const ORDER_STATUS_LABEL: Record<string, { text: string; color: string }> = {
   PENDING: { text: '等待接單', color: 'bg-amber-100 text-amber-800' },
   PREPARING: { text: '廚房製作中', color: 'bg-blue-100 text-blue-800' },
   READY: { text: '製作完成待出餐', color: 'bg-emerald-100 text-emerald-800' },
   SERVED: { text: '已上菜', color: 'bg-slate-100 text-slate-700' },
+  CANCELLED: { text: '已取消', color: 'bg-rose-100 text-rose-800' },
   PAID: { text: '已結帳', color: 'bg-purple-100 text-purple-800' },
 };
+
+interface Attempt {
+  requestId: string;
+  cart: CartItem[];
+  note: string;
+}
+
+function newRequestId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
+}
+
+function loadAttempt(key: string): Attempt | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(key) ?? 'null');
+  } catch {
+    return null;
+  }
+}
+
+function saveAttempt(key: string, attempt: Attempt | null) {
+  try {
+    if (attempt) {
+      sessionStorage.setItem(key, JSON.stringify(attempt));
+    } else {
+      sessionStorage.removeItem(key);
+    }
+  } catch {
+    // 瀏覽器限制儲存時，仍保留本頁的重試資料。
+  }
+}
 
 export default function CustomerOrderPage() {
   const { tableCode = '' } = useParams();
   const [searchParams] = useSearchParams();
   const token = searchParams.get('token') || '';
 
+  return <TableOrder key={`${tableCode}:${token}`} tableCode={tableCode} token={token} />;
+}
+
+function TableOrder({ tableCode, token }: { tableCode: string; token: string }) {
+  const socket = useMemo(() => createSocket({ tableCode, sessionToken: token }), [tableCode, token]);
+  const storageKey = `pending-order:${tableCode}:${token}`;
+  const [pending, setPending] = useState(() => loadAttempt(storageKey));
   const [categories, setCategories] = useState<Category[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [selectedCategoryId, setSelectedCategoryId] = useState<number | 'ALL'>('ALL');
 
   const [orders, setOrders] = useState<OrderRecord[]>([]);
-  const [cart, setCart] = useState<CartItem[]>([]);
-  const [note, setNote] = useState('');
+  const [cart, setCart] = useState<CartItem[]>(pending?.cart ?? []);
+  const [note, setNote] = useState(pending?.note ?? '');
 
   const [activeTab, setActiveTab] = useState<'MENU' | 'ORDERS'>('MENU');
-  const [isCartOpen, setIsCartOpen] = useState(false);
+  const [isCartOpen, setIsCartOpen] = useState(!!pending);
 
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -64,184 +103,210 @@ export default function CustomerOrderPage() {
     };
   }, []);
 
-  const fetchSessionAndMenu = useCallback(async () => {
-    const [sessionRes, menuRes] = await Promise.all([
-      axios.get(`/api/tables/${tableCode}/session`, { params: { token } }),
-      axios.get('/api/menu'),
-    ]);
-    return {
-      orders: (sessionRes.data.orders || []) as OrderRecord[],
-      categories: (menuRes.data.categories || []) as Category[],
-      items: (menuRes.data.items || []) as MenuItem[],
-    };
-  }, [tableCode, token]);
+  const beginSessionRequest = useLatestRequest();
+  const beginMenuRequest = useLatestRequest();
+  const sessionLoaded = useRef(false);
+  const sending = useRef(false);
+  const [closed, setClosed] = useState(false);
 
-  useEffect(() => {
-    let cancelled = false;
-
-    async function init() {
-      try {
-        const data = await fetchSessionAndMenu();
-        if (cancelled) return;
-        setOrders(data.orders);
+  const refreshMenu = useCallback(async () => {
+    const signal = beginMenuRequest();
+    try {
+      const { data } = await axios.get<{ categories: Category[]; items: MenuItem[] }>('/api/menu', { signal });
+      if (!signal.aborted) {
         setCategories(data.categories);
         setMenuItems(data.items);
-        setErrorMsg(null);
-      } catch (err) {
-        if (cancelled) return;
-        if (axios.isAxiosError(err) && err.response?.data?.message) {
-          setErrorMsg(err.response.data.message);
-        } else {
-          setErrorMsg('無法載入點餐頁面，請確認網路連線或重新掃描 QR Code');
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
+      }
+    } catch {
+      if (!signal.aborted) {
+        showToast('菜單暫時無法更新，請重新整理');
       }
     }
+  }, [showToast, beginMenuRequest]);
 
-    init();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [fetchSessionAndMenu]);
+  const refreshSession = useCallback(async () => {
+    const signal = beginSessionRequest();
+    try {
+      const { data } = await axios.get<{ table: { status: TableStatus }; orders: OrderRecord[] }>(
+        `/api/tables/${tableCode}/session`, { params: { token }, signal }
+      );
+      if (signal.aborted) {
+        return;
+      }
+      sessionLoaded.current = true;
+      setOrders(data.orders);
+      const paid = data.table.status === 'NEEDS_CLEANING';
+      setClosed(paid);
+      if (paid) {
+        setActiveTab('ORDERS');
+        setIsCartOpen(false);
+        saveAttempt(storageKey, null);
+      }
+      setErrorMsg(null);
+    } catch (err) {
+      if (signal.aborted) {
+        return;
+      }
+      if (axios.isAxiosError(err) && err.response?.status === 403) {
+        setErrorMsg(err.response.data.message);
+        saveAttempt(storageKey, null);
+      } else if (!sessionLoaded.current) {
+        setErrorMsg('無法同步桌況，請檢查網路後再試。');
+      } else {
+        showToast('桌況暫時無法同步，請檢查網路後再試');
+      }
+    } finally {
+      if (!signal.aborted) {
+        setLoading(false);
+      }
+    }
+  }, [tableCode, token, storageKey, beginSessionRequest, showToast]);
 
   useEffect(() => {
-    if (!tableCode || !token) return;
-
-    const roomName = `table:${tableCode}`;
-
+    const sync = () => {
+      void refreshSession();
+      void refreshMenu();
+    };
     const handleConnect = () => {
-      socket.emit('join_room', roomName);
+      socket.emit('join_table', { tableCode, sessionToken: token }, sync);
     };
-
-    // 同桌其他人送出新單時，自動插進「已點紀錄」
-    const handleOrderCreated = (newOrder: OrderRecord) => {
-      setOrders((prev) => {
-        if (prev.some((o) => o.id === newOrder.id)) return prev;
-        return [newOrder, ...prev];
-      });
-    };
-
-    // 廚房或外場更新訂單狀態時，即時更新對應訂單的狀態標籤
-    const handleStatusUpdated = (payload: {
-      orderId: number;
-      status: OrderRecord['status'];
-    }) => {
-      setOrders((prev) =>
-        prev.map((o) =>
-          o.id === payload.orderId ? { ...o, status: payload.status } : o
-        )
-      );
-      if (payload.status === 'PREPARING') {
+    const handleStatusUpdated = ({ status }: { status: OrderRecord['status'] }) => {
+      if (status === 'PREPARING') {
         showToast('廚房已接單，開始製作您的餐點！');
-      } else if (payload.status === 'READY') {
+      } else if (status === 'READY') {
         showToast('您的餐點已製作完成，即將為您送上！');
+      } else if (status === 'CANCELLED') {
+        showToast('本桌有訂單已取消，請查看已點紀錄');
+      } else if (status === 'PAID') {
+        setClosed(true);
+        setIsCartOpen(false);
+        setActiveTab('ORDERS');
       }
+      void refreshSession();
+    };
+    const handleReset = (payload: { message: string }) => {
+      beginSessionRequest();
+      setLoading(false);
+      saveAttempt(storageKey, null);
+      setErrorMsg(payload.message);
+      socket.disconnect();
     };
 
-    // 外場清桌重置 Token 時，立即讓舊頁面失效
-    const handleSessionReset = (payload: { message?: string }) => {
-      setErrorMsg(
-        payload.message || '本桌已完成結帳與清桌，如需再次點餐請重新掃描桌上 QR Code。'
-      );
-    };
-
+    sync();
     socket.on('connect', handleConnect);
-    socket.on('order_created', handleOrderCreated);
+    socket.on('connect_error', refreshSession);
+    socket.on('menu_updated', refreshMenu);
+    socket.on('order_created', refreshSession);
     socket.on('order_status_updated', handleStatusUpdated);
-    socket.on('session_reset', handleSessionReset);
-
+    socket.on('session_reset', handleReset);
     if (socket.connected) {
       handleConnect();
     } else {
       socket.connect();
     }
-
     return () => {
       socket.off('connect', handleConnect);
-      socket.off('order_created', handleOrderCreated);
+      socket.off('connect_error', refreshSession);
+      socket.off('menu_updated', refreshMenu);
+      socket.off('order_created', refreshSession);
       socket.off('order_status_updated', handleStatusUpdated);
-      socket.off('session_reset', handleSessionReset);
+      socket.off('session_reset', handleReset);
+      socket.disconnect();
     };
-  }, [tableCode, token, showToast]);
+  }, [socket, tableCode, token, refreshMenu, refreshSession, showToast, storageKey, beginSessionRequest]);
 
   const filteredItems = useMemo(() => {
-    if (selectedCategoryId === 'ALL') return menuItems;
+    if (selectedCategoryId === 'ALL') {
+      return menuItems;
+    }
     return menuItems.filter((item) => item.category_id === selectedCategoryId);
   }, [menuItems, selectedCategoryId]);
 
   const getCartQty = (menuItemId: number) =>
     cart.find((c) => c.menuItem.id === menuItemId)?.quantity || 0;
 
-  const updateCart = (menuItem: MenuItem, delta: number) => {
-    const existing = cart.find((c) => c.menuItem.id === menuItem.id);
-    const currentQty = existing ? existing.quantity : 0;
-    const nextQty = currentQty + delta;
+  const currentItems = new Map(menuItems.map((item) => [item.id, item]));
+  const unavailable = cart.find(({ menuItem, quantity }) => {
+    const current = currentItems.get(menuItem.id);
+    return !current || (current.stock !== null && current.stock < quantity);
+  });
+  const priceChanged = cart.some(({ menuItem }) => {
+    const current = currentItems.get(menuItem.id);
+    return current && Number(current.price) !== Number(menuItem.price);
+  });
 
-    if (menuItem.stock !== null && nextQty > menuItem.stock) {
-      showToast(`「${menuItem.name}」目前最多僅剩 ${menuItem.stock} 份`);
+  const updateCart = (menuItem: MenuItem, delta: number) => {
+    if (closed || submitting || pending) {
       return;
     }
-
+    const item = currentItems.get(menuItem.id);
+    if (delta > 0 && (!item || (item.stock !== null && getCartQty(item.id) + delta > item.stock))) {
+      showToast(`「${menuItem.name}」庫存不足`);
+      return;
+    }
     setCart((prev) => {
       const target = prev.find((c) => c.menuItem.id === menuItem.id);
-      const qty = (target ? target.quantity : 0) + delta;
-
-      if (qty <= 0) {
+      const quantity = (target?.quantity ?? 0) + delta;
+      if (quantity <= 0) {
         return prev.filter((c) => c.menuItem.id !== menuItem.id);
       }
       if (target) {
-        return prev.map((c) =>
-          c.menuItem.id === menuItem.id ? { ...c, quantity: qty } : c
-        );
+        return prev.map((c) => c.menuItem.id === menuItem.id ? { ...c, quantity } : c);
       }
-      return [...prev, { menuItem, quantity: qty }];
+      return [...prev, { menuItem, quantity }];
     });
   };
 
-  const totalCount = useMemo(() => cart.reduce((sum, c) => sum + c.quantity, 0), [cart]);
-  const totalPrice = useMemo(
-    () => cart.reduce((sum, c) => sum + Number(c.menuItem.price) * c.quantity, 0),
-    [cart]
-  );
+  const totalCount = cart.reduce((sum, c) => sum + c.quantity, 0);
+  const totalPrice = cart.reduce((sum, c) =>
+    sum + Math.round(Number(c.menuItem.price) * 100) * c.quantity, 0) / 100;
 
   const handleSubmitOrder = async () => {
-    if (cart.length === 0 || submitting) return;
+    if (!cart.length || sending.current || closed || (!pending && (unavailable || priceChanged))) {
+      return;
+    }
+    sending.current = true;
     setSubmitting(true);
+    const attempt = pending ?? { requestId: newRequestId(), cart, note };
+    saveAttempt(storageKey, attempt);
     try {
-      await axios.post('/api/orders', {
+      const { data } = await axios.post<{ message: string; order: OrderRecord }>('/api/orders', {
         tableCode,
         sessionToken: token,
-        note,
-        items: cart.map((c) => ({
+        requestId: attempt.requestId,
+        note: attempt.note,
+        items: attempt.cart.map((c) => ({
           menuItemId: c.menuItem.id,
           quantity: c.quantity,
+          expectedUnitPrice: Number(c.menuItem.price),
         })),
-      });
+      }, { timeout: 15000 });
 
+      saveAttempt(storageKey, null);
+      setPending(null);
+      setOrders((prev) => prev.some((o) => o.id === data.order.id) ? prev : [data.order, ...prev]);
       setCart([]);
       setNote('');
       setIsCartOpen(false);
-      showToast('點餐成功！訂單已送往廚房');
-
-      // 重新拉取最新庫存與已點清單
-      const latest = await fetchSessionAndMenu();
-      setOrders(latest.orders);
-      setCategories(latest.categories);
-      setMenuItems(latest.items);
       setActiveTab('ORDERS');
+      showToast(data.message);
     } catch (err) {
-      if (axios.isAxiosError(err) && err.response?.data?.message) {
-        showToast(err.response.data.message);
+      const response = axios.isAxiosError(err) ? err.response : undefined;
+      if (response && [400, 403, 404, 409].includes(response.status)) {
+        saveAttempt(storageKey, null);
+        setPending(null);
+        showToast(response.data.message || '請重新確認購物車');
       } else {
-        showToast('送單失敗，請稍後再試');
+        setPending(attempt);
+        showToast('還沒收到送單結果，請重試這筆訂單');
       }
     } finally {
+      sending.current = false;
       setSubmitting(false);
     }
+    // 重新讀取失敗不會改變已確認的送單結果。
+    void refreshSession();
+    void refreshMenu();
   };
 
   if (loading) {
@@ -259,6 +324,9 @@ export default function CustomerOrderPage() {
           <AlertCircle className="w-12 h-12 text-rose-500 mx-auto" />
           <h1 className="text-lg font-bold text-slate-800">無法進入點餐</h1>
           <p className="text-sm text-slate-500">{errorMsg}</p>
+          <button onClick={() => window.location.reload()} className="mt-3 text-sm font-bold text-orange-700">
+            重新載入
+          </button>
         </div>
       </div>
     );
@@ -310,6 +378,12 @@ export default function CustomerOrderPage() {
           </button>
         </div>
       </header>
+
+      {closed && (
+        <p className="m-4 p-3 rounded-xl bg-emerald-50 text-emerald-800 text-sm">
+          本桌已結帳，感謝您的光臨！目前僅供查看。
+        </p>
+      )}
 
       {/* 分頁一：菜單 */}
       {activeTab === 'MENU' && (
@@ -376,7 +450,7 @@ export default function CustomerOrderPage() {
 
                   {/* 加減按鈕 */}
                   <div className="flex items-end">
-                    {isSoldOut ? (
+                    {closed || pending ? null : isSoldOut ? (
                       <span className="text-xs font-medium text-slate-400 px-2 py-1">
                         售罄
                       </span>
@@ -435,7 +509,7 @@ export default function CustomerOrderPage() {
                 >
                   <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                     <div>
-                      <p className="text-xs font-mono text-slate-500">{order.order_no}</p>
+                      <p className="break-all text-xs font-mono text-slate-500">{order.order_no}</p>
                       <p className="text-xs text-slate-400">
                         {dayjs(order.created_at).format('HH:mm:ss')}
                       </p>
@@ -452,7 +526,7 @@ export default function CustomerOrderPage() {
                           {item.item_name_snapshot} × {item.quantity}
                         </span>
                         <span className="font-medium">
-                          NT$ {Number(item.unit_price_snapshot) * item.quantity}
+                          NT$ {Math.round(Number(item.unit_price_snapshot) * 100) * item.quantity / 100}
                         </span>
                       </li>
                     ))}
@@ -476,7 +550,7 @@ export default function CustomerOrderPage() {
       )}
 
       {/* 底部浮動購物車列 */}
-      {totalCount > 0 && (
+      {!closed && totalCount > 0 && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 w-[calc(100%-2rem)] max-w-md z-30">
           <button
             onClick={() => setIsCartOpen(true)}
@@ -497,12 +571,13 @@ export default function CustomerOrderPage() {
       )}
 
       {/* 購物車確認抽屜 Modal */}
-      {isCartOpen && (
+      {!closed && isCartOpen && (
         <div className="fixed inset-0 z-40 bg-black/50 flex items-end justify-center">
           <div className="bg-white w-full max-w-md rounded-t-3xl p-5 space-y-4 max-h-[85vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-lg font-bold text-slate-900">確認餐點 ({tableCode} 桌)</h3>
               <button
+                disabled={submitting}
                 onClick={() => setIsCartOpen(false)}
                 className="p-1 text-slate-400 hover:text-slate-600"
               >
@@ -518,9 +593,14 @@ export default function CustomerOrderPage() {
                     <p className="text-xs text-slate-500">
                       NT$ {Number(menuItem.price)} / 份
                     </p>
+                    {!pending && currentItems.has(menuItem.id) &&
+                      Number(currentItems.get(menuItem.id)?.price) !== Number(menuItem.price) && (
+                        <p className="text-xs text-rose-700">新售價 NT$ {Number(currentItems.get(menuItem.id)?.price)}</p>
+                      )}
                   </div>
                   <div className="flex items-center gap-2">
                     <button
+                      disabled={submitting || !!pending}
                       onClick={() => updateCart(menuItem, -1)}
                       className="w-7 h-7 rounded-full border border-slate-200 flex items-center justify-center text-slate-600"
                     >
@@ -528,6 +608,7 @@ export default function CustomerOrderPage() {
                     </button>
                     <span className="w-5 text-center text-sm font-bold">{quantity}</span>
                     <button
+                      disabled={submitting || !!pending}
                       onClick={() => updateCart(menuItem, 1)}
                       className="w-7 h-7 rounded-full bg-orange-500 text-white flex items-center justify-center"
                     >
@@ -544,6 +625,8 @@ export default function CustomerOrderPage() {
               </label>
               <textarea
                 rows={2}
+                maxLength={255}
+                disabled={submitting || !!pending}
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder="輸入給廚房的備註..."
@@ -556,12 +639,30 @@ export default function CustomerOrderPage() {
               <span className="text-xl font-bold text-orange-600">NT$ {totalPrice}</span>
             </div>
 
+            {pending ? (
+              <p role="status" className="rounded-xl p-3 bg-amber-50 text-sm text-amber-900">
+                上次送單結果尚未確認。重試會沿用同一筆訂單，不會重複扣庫存。
+              </p>
+            ) : unavailable ? (
+              <p role="alert" className="text-sm text-rose-700">
+                「{unavailable.menuItem.name}」已停售或庫存不足，請減少份數或移除。
+              </p>
+            ) : priceChanged && (
+              <button
+                className="w-full rounded-xl p-3 bg-amber-50 text-sm font-bold text-amber-900"
+                onClick={() => setCart(cart.map((line) => ({
+                  ...line, menuItem: currentItems.get(line.menuItem.id) ?? line.menuItem,
+                })))}
+              >
+                售價有變動，點此套用新價格後再確認
+              </button>
+            )}
             <button
               onClick={handleSubmitOrder}
-              disabled={submitting}
+              disabled={submitting || !cart.length || (!pending && (!!unavailable || priceChanged))}
               className="w-full py-3.5 rounded-xl bg-orange-500 hover:bg-orange-600 disabled:bg-slate-300 text-white font-bold text-base transition"
             >
-              {submitting ? '送單中...' : '確認送出訂單'}
+              {submitting ? '送單中...' : pending ? '重試同一筆訂單' : '確認送出訂單'}
             </button>
           </div>
         </div>
