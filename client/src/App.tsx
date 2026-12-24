@@ -4,6 +4,8 @@ import axios from 'axios';
 import CustomerOrderPage from './pages/customer/CustomerOrderPage';
 import KitchenKdsPage from './pages/kitchen/KitchenKdsPage';
 import PosCashierPage from './pages/pos/PosCashierPage';
+import AdminDashboardPage from './pages/admin/AdminDashboardPage';
+import LiveSplitDemoPage from './pages/demo/LiveSplitDemoPage';
 import type { PosTable } from './types';
 
 function HomeLauncher() {
@@ -31,13 +33,24 @@ function HomeLauncher() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">餐廳即時點餐與 POS 系統</h1>
           <p className="text-sm text-slate-500 mt-1">
-            選擇角色入口進行測試（自動帶入各桌最新有效 QR Code Token）
+            整合顧客 QR 點餐、廚房 KDS、外場收銀 POS 與老闆營運分析
           </p>
         </div>
 
+        {/* 面試展示推薦入口 */}
+        <Link
+          to="/demo"
+          className="block w-full p-4 rounded-2xl bg-gradient-to-r from-indigo-600 to-orange-500 hover:opacity-95 text-white text-center shadow-md transition"
+        >
+          <p className="font-extrabold text-base">開啟「單頁三端即時分屏 Demo」</p>
+          <p className="text-xs text-white/85 mt-0.5">
+            同畫面並排展示顧客點餐、廚房出餐與外場結帳即時同步（面試展示首選）
+          </p>
+        </Link>
+
         <div className="space-y-3">
           <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-            顧客掃碼點餐入口
+            顧客掃碼點餐入口（自動帶入最新 Token）
           </p>
           <div className="grid grid-cols-2 gap-3">
             {tables.map((t) => (
@@ -78,24 +91,13 @@ function HomeLauncher() {
             </Link>
             <Link
               to="/admin"
-              className="p-3 rounded-xl bg-slate-100 text-slate-500 hover:bg-slate-200 transition"
+              className="p-3 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 transition"
             >
-              老闆後台（待做）
+              老闆營運後台
             </Link>
           </div>
         </div>
       </div>
-    </div>
-  );
-}
-
-function PlaceholderPage({ title }: { title: string }) {
-  return (
-    <div className="min-h-screen flex flex-col items-center justify-center gap-4 bg-slate-50">
-      <h1 className="text-xl font-bold text-slate-800">{title}（下階段實作）</h1>
-      <Link to="/" className="text-sm text-orange-600 underline">
-        返回入口首頁
-      </Link>
     </div>
   );
 }
@@ -105,10 +107,11 @@ export default function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/" element={<HomeLauncher />} />
+        <Route path="/demo" element={<LiveSplitDemoPage />} />
         <Route path="/order/:tableCode" element={<CustomerOrderPage />} />
         <Route path="/kitchen" element={<KitchenKdsPage />} />
         <Route path="/pos" element={<PosCashierPage />} />
-        <Route path="/admin" element={<PlaceholderPage title="老闆營運報表後台" />} />
+        <Route path="/admin" element={<AdminDashboardPage />} />
       </Routes>
     </BrowserRouter>
   );

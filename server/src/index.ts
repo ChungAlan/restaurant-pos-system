@@ -7,6 +7,8 @@ import { pool } from './db.js';
 
 import { createOrderRouter } from './routes/orderRoutes.js';
 import { createPosRouter } from './routes/posRoutes.js';
+import { createAuthRouter } from './routes/authRoutes.js';
+import { createAdminRouter } from './routes/adminRoutes.js';
 
 dotenv.config();
 
@@ -43,6 +45,8 @@ app.get('/api/menu', async (_req, res) => {
 
 app.use('/api', createOrderRouter(io));
 app.use('/api', createPosRouter(io));
+app.use('/api', createAuthRouter());
+app.use('/api', createAdminRouter());
 
 io.on('connection', (socket) => {
   console.log(`Client connected: ${socket.id}`);
