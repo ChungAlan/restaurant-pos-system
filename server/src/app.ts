@@ -34,8 +34,14 @@ app.use((req, res, next) => {
 });
 app.use(express.json());
 
-app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', message: 'Restaurant POS API is running' });
+app.get('/api/health', async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    await pool.query({ sql: 'SELECT id FROM dining_tables LIMIT 1', timeout: 2500 });
+    res.json({ status: 'ok', message: 'Restaurant POS API is running' });
+  } catch {
+    res.status(503).json({ status: 'unavailable' });
+  }
 });
 
 app.get('/api/menu', async (_req, res) => {

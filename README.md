@@ -5,7 +5,61 @@
 ## 技術棧
 - **Frontend**: React, TypeScript, Vite, Tailwind CSS, Recharts, Socket.IO Client
 - **Backend**: Node.js, Express, TypeScript, Socket.IO
-- **Database & Infra**: MySQL 8.0, Docker Compose
+- **Database & Infra**: MySQL 8.0, Nginx, Docker Compose
+
+## 用 Docker Compose 啟動完整系統
+
+在專案根目錄執行。此模式使用獨立的 `restaurant-pos-stack` 專案與資料卷，可以和下方的 Vite 開發環境同時使用。
+
+第一次先建立本機環境設定。以下指令會為 MySQL 管理員、應用程式帳號與 JWT 分別產生隨機密鑰。已存在的 `.env` 會保留原樣。
+
+```powershell
+node scripts/init-compose-env.mjs
+```
+
+若只安裝了 Docker Desktop，可以在 PowerShell 改用以下指令產生同一份設定。
+
+```powershell
+docker run --rm --mount "type=bind,source=$($PWD.Path),target=/project" --workdir /project node:24-bookworm-slim node scripts/init-compose-env.mjs
+```
+
+設定完成後，用一行指令建置映像並啟動全部服務。Docker Compose 會等三個服務都健康才回報成功。
+
+```powershell
+docker compose up -d --build --wait
+```
+
+開啟 [容器版首頁](http://127.0.0.1:8080/) 或 [三端展示](http://127.0.0.1:8080/demo)。登入 [外場](http://127.0.0.1:8080/pos) 的 `cashier`，選桌後按「開啟點餐頁」。另兩個入口為 [廚房](http://127.0.0.1:8080/kitchen) 的 `chef` 和 [營運後台](http://127.0.0.1:8080/admin) 的 `boss`。本機示範密碼均為 `123456`。
+
+| 啟動順序 | 服務 | 健康檢查 |
+| --- | --- | --- |
+| 1 | `mysql` 保留交易資料，只有 API 能透過資料庫網路連線 | 使用應用程式帳號連入指定資料庫並執行 `SELECT 1` |
+| 2 | `api` 先升級資料表，再啟動編譯後的 Express 和 Socket.IO | [健康檢查](http://127.0.0.1:8080/api/health) 會讀取餐桌資料表，連線失敗回傳 503 |
+| 3 | `web` 由 Nginx 提供 React 靜態檔案及分頁路由 | 同時檢查首頁及代理後的 API 健康狀態 |
+
+只有 Nginx 對主機開放連接埠。它會保留原始 Host，將 `/api/` 和 `/socket.io/` 代理到 `api:4000`，支援 HTTP polling 和 WebSocket 升級。顧客、內場、外場及老闆都使用相同來源。[Nginx 設定](client/nginx.conf)與[服務設定](docker-compose.yml)可直接查看。
+
+### 環境變數與資料保存
+
+根目錄的 [範本](.env.example)用於完整容器版。`server/.env` 用於下方的本機開發模式。兩份實際設定均列入 Git 忽略清單，請保留與資料卷匹配的密碼。
+
+| 根目錄變數 | 用途 |
+| --- | --- |
+| `POS_HTTP_PORT` | 預設 8080。更換後重新執行啟動指令 |
+| `POS_DB_NAME`、`POS_DB_USER` | 預設資料庫 `restaurant_pos` 和專用帳號 `restaurant_app` |
+| `POS_DB_PASSWORD`、`POS_MYSQL_ROOT_PASSWORD` | 兩組資料庫密碼。只有 MySQL 服務取得 root 密碼。已有資料卷時，修改環境檔不會同步修改資料庫帳號 |
+| `POS_JWT_SECRET` | API 簽章用金鑰，換發後原有登入會失效 |
+| `POS_NODE_ENV` | 預設 `development`，供本機 HTTP 體驗。前端仍使用 Vite 正式建置 |
+
+本機版只綁定 `127.0.0.1`，手機無法直接掃碼連入。對外部署前需設定 HTTPS、正式員工帳號及 `POS_NODE_ENV=production`。正式模式會要求 Secure Cookie、拒絕短密碼，且不會在空資料庫建立展示帳號。
+
+容器版啟動時只在空的展示資料庫建立基本帳號、桌位和菜單，不會匯入歷史訂單。停止並移除容器後，具名資料卷 `restaurant-pos-stack_mysql_data` 仍會保留。避免對有需要保留的交易資料執行帶 `--volumes` 的刪除指令。
+
+```powershell
+docker compose ps
+docker compose logs --tail 50 api web
+docker compose down
+```
 
 ## 本機開發
 
@@ -27,10 +81,10 @@ if (-not (Test-Path -LiteralPath server/.env)) {
 ### 2. 啟動資料庫
 
 ```powershell
-docker compose up -d --wait mysql
+docker compose --env-file server/.env -f compose.dev.yml up -d --wait mysql
 ```
 
-第一次使用空資料卷時，MySQL 會依序執行 [init.sql](server/sql/init.sql) 和 [seed.sql](server/sql/seed.sql)，建立 8 張資料表、3 個員工帳號、4 張餐桌、3 個分類及 6 道餐點。歷史訂單 `demo_history.sql` 不會自動匯入。
+這個指令沿用原本的 `restaurant-pos-system_mysql_data` 開發資料卷與 3306 連接埠。第一次使用空資料卷時，MySQL 會依序執行 [init.sql](server/sql/init.sql) 和 [seed.sql](server/sql/seed.sql)，建立 8 張資料表、3 個員工帳號、4 張餐桌、3 個分類及 6 道餐點。歷史訂單 `demo_history.sql` 不會自動匯入。
 
 **若已有舊資料卷**，Docker 會沿用原資料。更新程式後，先確認 `server/.env` 指向正確的資料庫，再於啟動 API 前執行一次結構更新。
 
@@ -159,6 +213,7 @@ CSV 含 UTF-8 BOM，每筆訂單一列。核對各列的「應付金額」是否
 | 建置 | 後端編譯到 `server/dist`，前端 `test:bundle` 執行 TypeScript、Vite 建置和 JS 大小檢查 |
 | 整合測試 | 預先下載 `mysql:8.0`，以暫存資料庫驗證訂單、權限、即時通知、報表與對帳 |
 | 瀏覽器測試 | 安裝 Playwright 對應的 Chromium，執行 `test:browser`，直接測試前一步產生的 `client/dist` 和 manifest |
+| 容器測試 | `test:compose` 另建暫存環境，驗證映像、反向代理、角色操作與資料保存 |
 
 測試會產生暫時的資料庫密碼與 JWT 金鑰，無須設定 GitHub Secrets 或建立 `.env`。本機重跑時，先完成前後端安裝並啟動 Docker，再執行以下指令。`test:e2e` 會依序執行 `test:bundle` 和 `test:browser`。
 
@@ -169,6 +224,7 @@ npm --prefix server run typecheck
 npm --prefix server run build
 npm --prefix server test
 npm --prefix client run test:e2e
+npm --prefix client run test:compose
 ```
 
 ## 整合測試
@@ -194,3 +250,13 @@ npm --prefix client run test:e2e
 ```
 
 指令會先執行 `test:bundle`，再以 Vite 預覽正式產物，將 API 與 Socket.IO 指向獨立的 MySQL 測試環境。[瀏覽器測試](client/test/production.test.mjs)會核對各角色實際請求的分頁檔案，操作手機尺寸的點餐頁、廚房、收銀、老闆後台及三端展示。測試結束後會關閉瀏覽器與測試服務並移除暫存容器。
+
+### 容器端對端測試
+
+安裝前端依賴與上述瀏覽器後，執行以下指令。只需要 Docker 運行，不必先啟動展示環境或建立根目錄的 `.env`。
+
+```powershell
+npm --prefix client run test:compose
+```
+
+[容器測試](client/test/compose.test.mjs)會建立隨機命名的 Compose 專案、連接埠、金鑰與資料卷，經 Nginx 執行[相同的角色操作](client/test/roles.mjs)。另外驗證深層連結、WebSocket、停止 MySQL 後的 503 回應及重建容器後的帳務、庫存和登入。結束時只清除該次測試的容器、網路、映像與資料卷。

@@ -9,6 +9,7 @@
     "lint": "eslint .",
     "test:bundle": "npm run build -- --manifest && node --test test/bundle.test.mjs",
     "test:browser": "cd ../server && node --import tsx --test ../client/test/production.test.mjs",
+    "test:compose": "node --test test/compose.test.mjs",
     "test:e2e": "npm run test:bundle && npm run test:browser",
     "preview": "vite preview"
   },
