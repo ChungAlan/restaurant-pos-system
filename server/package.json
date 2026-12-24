@@ -7,6 +7,7 @@
     "dev": "tsx watch src/index.ts",
     "db:init": "tsx src/initDb.ts",
     "db:migrate": "tsx src/initDb.ts --schema-only",
+    "lint": "oxlint --deny-warnings src test",
     "test": "node --import tsx --test test/orders.test.mjs test/analytics.test.mjs",
     "typecheck": "tsc --noEmit",
     "build": "tsc",
@@ -31,6 +32,7 @@
     "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^26.6.12",
+    "oxlint": "^1.99.0",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2"
   }

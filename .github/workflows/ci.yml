@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Build, lint and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            client/package-lock.json
+            server/package-lock.json
+
+      - name: Install locked dependencies
+        run: |
+          npm --prefix client ci
+          npm --prefix server ci
+
+      - name: Lint client and browser tests
+        run: npm --prefix client run lint -- --max-warnings 0
+
+      - name: Lint and type-check server
+        run: |
+          npm --prefix server run lint
+          npm --prefix server run typecheck
+
+      - name: Build server
+        run: npm --prefix server run build
+
+      # test:bundle compiles TypeScript and builds client/dist with the Vite manifest.
+      - name: Build client and check JavaScript sizes
+        run: npm --prefix client run test:bundle
+
+      # The test harness starts disposable databases on random loopback ports.
+      - name: Prepare MySQL image
+        run: docker pull mysql:8.0
+
+      - name: Run API, Socket.IO and reporting integration tests
+        run: npm --prefix server test
+
+      - name: Install Chromium and system dependencies
+        working-directory: client
+        run: npx playwright install --with-deps --only-shell chromium
+
+      - name: Test the production client in Chromium
+        run: npm --prefix client run test:browser

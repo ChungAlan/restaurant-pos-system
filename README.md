@@ -61,9 +61,10 @@ npm --prefix client run dev
 ## 建置與本機預覽
 
 ```powershell
+npm --prefix server run lint
 npm --prefix server run typecheck
 npm --prefix server run build
-npm --prefix client run lint
+npm --prefix client run lint -- --max-warnings 0
 npm --prefix client run build
 ```
 
@@ -145,6 +146,30 @@ npm --prefix client run test:bundle
 已登入的老闆工作台收到收款通知、重新連線或跨過台灣午夜後會重新查詢。若匯出前帳務已變動，系統會拒絕匯出舊版本並更新報表，請確認後再按一次匯出。
 
 CSV 含 UTF-8 BOM，每筆訂單一列。核對各列的「應付金額」是否等於「實收金額」減「找零金額」，並比對「訂單金額」與「餐點小計」。有差異時畫面會提示異常筆數，CSV 另列應付與餐點的差額。歷史資料不會因查詢而被修改。
+
+## GitHub Actions 持續整合
+
+[CI 工作流程](.github/workflows/ci.yml)會在每次 push 以及 PR 開啟、更新提交或重新開啟時執行。已有 PR 的分支再次 push 時會看到兩筆紀錄，分別檢查分支提交與 PR 合併後的版本。可在 [Actions](https://github.com/ChungAlan/restaurant-pos-system/actions/workflows/ci.yml) 或 PR 的 Checks 查看各步驟結果。
+
+工作流程在 Ubuntu 24.04 上執行，使用 Node.js 24 和唯讀的儲存庫權限。兩份 `package-lock.json` 決定 npm 下載快取，前後端各用 `npm ci` 安裝。任何一步失敗都會讓本次檢查失敗。
+
+| 檢查 | 執行內容 |
+| --- | --- |
+| 程式碼 | 前端 ESLint、後端 Oxlint，涵蓋原始碼及測試，並執行後端 TypeScript 型別檢查 |
+| 建置 | 後端編譯到 `server/dist`，前端 `test:bundle` 執行 TypeScript、Vite 建置和 JS 大小檢查 |
+| 整合測試 | 預先下載 `mysql:8.0`，以暫存資料庫驗證訂單、權限、即時通知、報表與對帳 |
+| 瀏覽器測試 | 安裝 Playwright 對應的 Chromium，執行 `test:browser`，直接測試前一步產生的 `client/dist` 和 manifest |
+
+測試會產生暫時的資料庫密碼與 JWT 金鑰，無須設定 GitHub Secrets 或建立 `.env`。本機重跑時，先完成前後端安裝並啟動 Docker，再執行以下指令。`test:e2e` 會依序執行 `test:bundle` 和 `test:browser`。
+
+```powershell
+npm --prefix client run lint -- --max-warnings 0
+npm --prefix server run lint
+npm --prefix server run typecheck
+npm --prefix server run build
+npm --prefix server test
+npm --prefix client run test:e2e
+```
 
 ## 整合測試
 
