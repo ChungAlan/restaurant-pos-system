@@ -1,80 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import SalesReport, { type AnalyticsData } from './SalesReport';
 import {
   ArrowLeft,
   BarChart3,
   CheckCircle2,
   Download,
-  Lock,
   LogOut,
   Plus,
   RefreshCw,
-  ShoppingBag,
-  TrendingUp,
-  UtensilsCrossed,
-  Wallet,
 } from 'lucide-react';
 import type { Category, MenuItem } from '../../types';
-
-interface AuthUser {
-  id: number;
-  username: string;
-  displayName: string;
-  role: 'ADMIN' | 'KITCHEN' | 'CASHIER';
-}
-
-interface AnalyticsData {
-  days: number;
-  kpi: {
-    totalRevenue: number;
-    paidOrderCount: number;
-    avgOrderValue: number;
-    totalItemsSold: number;
-  };
-  dailyRevenue: Array<{ date: string; revenue: number; orderCount: number }>;
-  topItems: Array<{ name: string; totalQty: number; totalRevenue: number }>;
-  hourlyDistribution: Array<{ hour: string; orderCount: number; revenue: number }>;
-  paymentMethods: Array<{
-    method: 'CASH' | 'CARD' | 'LINE_PAY';
-    count: number;
-    totalAmount: number;
-  }>;
-}
-
-const PAYMENT_LABELS: Record<'CASH' | 'CARD' | 'LINE_PAY', string> = {
-  CASH: '現金',
-  CARD: '信用卡',
-  LINE_PAY: 'LINE Pay',
-};
-
-const TOKEN_STORAGE_KEY = 'restaurant_admin_jwt';
+import { useStaff } from '../../lib/staff';
+import { useLatestRequest } from '../../lib/useLatestRequest';
 
 export default function AdminDashboardPage() {
-  const [token, setToken] = useState<string>(() => localStorage.getItem(TOKEN_STORAGE_KEY) || '');
-  const [user, setUser] = useState<AuthUser | null>(null);
-
-  // 登入表單狀態
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
-  const [loginError, setLoginError] = useState<string | null>(null);
-  const [loggingIn, setLoggingIn] = useState(false);
+  const { api, socket, user, logout } = useStaff();
 
   // 後台分頁與資料
   const [activeTab, setActiveTab] = useState<'ANALYTICS' | 'MENU'>('ANALYTICS');
   const [days, setDays] = useState<7 | 30 | 90>(7);
-  const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
+  const [report, setReport] = useState<AnalyticsData | null>(null);
+  const [reportFailed, setReportFailed] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const analytics = report?.days === days ? report : null;
   const [categories, setCategories] = useState<Category[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [loadingData, setLoadingData] = useState(false);
@@ -91,7 +41,9 @@ export default function AdminDashboardPage() {
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
     toastTimerRef.current = setTimeout(() => {
       setToastMsg(null);
       toastTimerRef.current = null;
@@ -100,143 +52,139 @@ export default function AdminDashboardPage() {
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
     };
   }, []);
 
-  const handleLogout = useCallback(() => {
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
-    setToken('');
-    setUser(null);
-    setAnalytics(null);
-  }, []);
-
-  const fetchDashboardData = useCallback(
-    async (authToken: string, targetDays: number) => {
-      const headers = { Authorization: `Bearer ${authToken}` };
-      const [meRes, analyticsRes, menuRes] = await Promise.all([
-        axios.get<{ user: AuthUser }>('/api/auth/me', { headers }),
-        axios.get<AnalyticsData>('/api/admin/analytics', {
-          headers,
-          params: { days: targetDays },
-        }),
-        axios.get<{ categories: Category[]; items: MenuItem[] }>('/api/admin/menu', {
-          headers,
-        }),
-      ]);
-
-      return {
-        user: meRes.data.user,
-        analytics: analyticsRes.data,
-        categories: menuRes.data.categories || [],
-        items: menuRes.data.items || [],
-      };
-    },
-    []
-  );
-
-  useEffect(() => {
-    if (!token) return;
-    let cancelled = false;
-
-    async function load() {
-      try {
-        const data = await fetchDashboardData(token, days);
-        if (cancelled) return;
-        setUser(data.user);
-        setAnalytics(data.analytics);
-        setCategories(data.categories);
+  const beginMenuRequest = useLatestRequest();
+  const refreshMenu = useCallback(async () => {
+    const signal = beginMenuRequest();
+    try {
+      const { data } = await api.get<{ categories: Category[]; items: MenuItem[] }>('/api/admin/menu', {
+        signal,
+      });
+      if (!signal.aborted) {
         setMenuItems(data.items);
-        if (data.categories.length > 0) {
-          setNewCategoryId((prev) => prev || data.categories[0].id);
-        }
-      } catch (err) {
-        if (cancelled) return;
-        if (axios.isAxiosError(err) && (err.response?.status === 401 || err.response?.status === 403)) {
-          handleLogout();
+        setCategories(data.categories);
+        const [first] = data.categories;
+        if (first) {
+          setNewCategoryId((current) => data.categories.some((c) => c.id === current) ? current : first.id);
         }
       }
+    } catch {
+      if (!signal.aborted) {
+        showToast('菜單更新失敗，請重新整理再調整庫存');
+      }
     }
+  }, [api, showToast, beginMenuRequest]);
 
-    load();
+  useEffect(() => {
+    socket.on('menu_updated', refreshMenu);
+    socket.on('connect', refreshMenu);
     return () => {
-      cancelled = true;
+      socket.off('connect', refreshMenu);
+      socket.off('menu_updated', refreshMenu);
     };
-  }, [token, days, fetchDashboardData, handleLogout]);
+  }, [refreshMenu, socket]);
+
+  const beginReport = useLatestRequest();
+  const refreshReport = useCallback(async (manual = false) => {
+    const signal = beginReport();
+    try {
+      const { data } = await api.get<AnalyticsData>('/api/admin/analytics', { signal, params: { days } });
+      if (!signal.aborted) {
+        setReport(data);
+        setReportFailed(false);
+        if (manual) {
+          showToast('報表已更新');
+        }
+      }
+    } catch {
+      if (!signal.aborted) {
+        setReportFailed(true);
+        showToast('報表讀取失敗，請重新整理');
+      }
+    }
+  }, [api, days, beginReport, showToast]);
+
+  useEffect(() => {
+    async function load() {
+      await refreshReport();
+    }
+    void load();
+    socket.on('connect', load);
+    socket.on('report_updated', load);
+    return () => {
+      socket.off('connect', load);
+      socket.off('report_updated', load);
+    };
+  }, [refreshReport, socket]);
+
+  useEffect(() => {
+    async function load() {
+      await refreshMenu();
+    }
+    void load();
+  }, [refreshMenu]);
+
+  useEffect(() => {
+    if (!analytics || reportFailed) {
+      return;
+    }
+    // 由伺服器回傳的台灣時間推算下個午夜，避免裝置時區影響區間切換。
+    const { endDate, asOf } = analytics.period;
+    const midnight = Date.parse(endDate + 'T00:00:00+08:00') + 86400000;
+    const now = Date.parse(asOf.replace(' ', 'T') + '+08:00');
+    const timer = setTimeout(() => void refreshReport(), midnight - now + 1000);
+    return () => clearTimeout(timer);
+  }, [analytics, refreshReport, reportFailed]);
 
   const handleManualRefresh = async () => {
-    if (!token || loadingData) return;
     setLoadingData(true);
     try {
-      const data = await fetchDashboardData(token, days);
-      setAnalytics(data.analytics);
-      setCategories(data.categories);
-      setMenuItems(data.items);
-      showToast('報表與菜單資料已更新');
-    } catch {
-      showToast('刷新失敗，請稍後再試');
+      await Promise.all([refreshReport(true), refreshMenu()]);
     } finally {
       setLoadingData(false);
     }
   };
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (loggingIn) return;
-    setLoggingIn(true);
-    setLoginError(null);
-    try {
-      const res = await axios.post<{ token: string; user: AuthUser }>('/api/auth/login', {
-        username,
-        password,
-      });
-
-      if (res.data.user.role !== 'ADMIN') {
-        setLoginError('此帳號非老闆管理員權限，無法進入營運報表後台');
-        return;
-      }
-
-      localStorage.setItem(TOKEN_STORAGE_KEY, res.data.token);
-      setToken(res.data.token);
-      setUser(res.data.user);
-    } catch (err) {
-      if (axios.isAxiosError(err) && err.response?.data?.message) {
-        setLoginError(err.response.data.message);
-      } else {
-        setLoginError('登入失敗，請檢查網路連線');
-      }
-    } finally {
-      setLoggingIn(false);
-    }
-  };
-
   const handleExportCsv = async () => {
-    if (!token) return;
+    if (!analytics || reportFailed || exporting) {
+      return;
+    }
+    setExporting(true);
     try {
-      const res = await axios.get('/api/admin/analytics/export', {
-        headers: { Authorization: `Bearer ${token}` },
-        params: { days },
+      const res = await api.get('/api/admin/analytics/export', {
+        params: { days, snapshot: analytics.snapshot },
         responseType: 'blob',
       });
       const url = window.URL.createObjectURL(new Blob([res.data]));
       const a = document.createElement('a');
       a.href = url;
-      a.download = `restaurant-revenue-${days}d.csv`;
+      a.download = `restaurant-revenue-${analytics.period.startDate}_${analytics.period.endDate}.csv`;
       document.body.appendChild(a);
       a.click();
       a.remove();
-      window.URL.revokeObjectURL(url);
+      setTimeout(() => window.URL.revokeObjectURL(url), 1000);
       showToast('CSV 報表已下載');
-    } catch {
-      showToast('匯出 CSV 失敗');
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response?.status === 409) {
+        showToast('結帳資料已變更，請核對更新後的報表再匯出');
+        await refreshReport();
+      } else {
+        showToast('匯出 CSV 失敗，請稍後重試');
+      }
+    } finally {
+      setExporting(false);
     }
   };
 
   const handleAddMenuItem = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token) return;
     try {
-      await axios.post(
+      await api.post(
         '/api/admin/menu',
         {
           categoryId: newCategoryId,
@@ -244,16 +192,14 @@ export default function AdminDashboardPage() {
           price: Number(newPrice),
           stock: newStock.trim() === '' ? null : Number(newStock),
           description: newDesc,
-        },
-        { headers: { Authorization: `Bearer ${token}` } }
+        }
       );
       setNewName('');
       setNewPrice('');
       setNewStock('');
       setNewDesc('');
       showToast('新增餐點成功，顧客點餐頁將同步顯示');
-      const data = await fetchDashboardData(token, days);
-      setMenuItems(data.items);
+      await refreshMenu();
     } catch (err) {
       if (axios.isAxiosError(err) && err.response?.data?.message) {
         showToast(err.response.data.message);
@@ -265,119 +211,21 @@ export default function AdminDashboardPage() {
 
   const handleUpdateMenuItem = async (
     itemId: number,
-    patch: { price?: number; stock?: number | null; isAvailable?: boolean }
+    patch: { price?: number; stock?: number | null; expectedStock?: number | null; isAvailable?: boolean }
   ) => {
-    if (!token) return;
     try {
-      await axios.patch(`/api/admin/menu/${itemId}`, patch, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      await api.patch(`/api/admin/menu/${itemId}`, patch);
       showToast('餐點設定已更新');
-      const data = await fetchDashboardData(token, days);
-      setMenuItems(data.items);
+      await refreshMenu();
     } catch (err) {
       if (axios.isAxiosError(err) && err.response?.data?.message) {
         showToast(err.response.data.message);
       } else {
         showToast('更新失敗');
       }
+      await refreshMenu();
     }
   };
-
-  // 未登入畫面：JWT 登入卡（含一鍵測試登入按鈕）
-  if (!token) {
-    return (
-      <div className="min-h-screen bg-slate-100 flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white rounded-3xl shadow-sm border border-slate-200 p-8 space-y-6">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="p-2.5 rounded-2xl bg-slate-900 text-white">
-                <Lock className="w-5 h-5" />
-              </div>
-              <div>
-                <h1 className="text-xl font-bold text-slate-900">老闆管理後台登入</h1>
-                <p className="text-xs text-slate-500">JWT + RBAC 管理員權限驗證</p>
-              </div>
-            </div>
-            <Link to="/" className="text-xs text-slate-500 hover:text-slate-800 underline">
-              回首頁
-            </Link>
-          </div>
-
-          <form onSubmit={handleLogin} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">帳號</label>
-              <input
-                type="text"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="輸入管理員帳號"
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">密碼</label>
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="輸入密碼"
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
-                required
-              />
-            </div>
-
-            {loginError && (
-              <p className="text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
-                {loginError}
-              </p>
-            )}
-
-            <button
-              type="submit"
-              disabled={loggingIn}
-              className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white font-bold text-sm transition"
-            >
-              {loggingIn ? '驗證中...' : '登入營運後台'}
-            </button>
-          </form>
-
-          {/* 面試展示用快速填入 */}
-          <div className="pt-4 border-t border-slate-100 space-y-2">
-            <p className="text-xs text-slate-400 font-semibold">Demo 測試帳號快速填入</p>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setUsername('boss');
-                  setPassword('123456');
-                }}
-                className="py-2 px-3 rounded-xl bg-orange-50 hover:bg-orange-100 border border-orange-200 text-xs font-bold text-orange-700 transition"
-              >
-                填入老闆帳號 (boss)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setUsername('chef');
-                  setPassword('123456');
-                }}
-                className="py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-600 transition"
-              >
-                測試無權限帳號 (chef)
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  const maxTopQty = analytics?.topItems[0]?.totalQty || 1;
-  const totalPayAmount =
-    analytics?.paymentMethods.reduce((sum, p) => sum + p.totalAmount, 0) || 1;
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col">
@@ -403,7 +251,7 @@ export default function AdminDashboardPage() {
           <div>
             <h1 className="text-xl font-bold text-slate-900">老闆營運分析與菜單後台</h1>
             <p className="text-xs text-slate-500">
-              登入身分：{user?.displayName || '管理員'}（{user?.role || 'ADMIN'}）
+              {user.displayName}（{user.username}）
             </p>
           </div>
         </div>
@@ -443,7 +291,7 @@ export default function AdminDashboardPage() {
           </button>
 
           <button
-            onClick={handleLogout}
+            onClick={logout}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-600"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -461,7 +309,15 @@ export default function AdminDashboardPage() {
               {([7, 30, 90] as const).map((d) => (
                 <button
                   key={d}
-                  onClick={() => setDays(d)}
+                  aria-pressed={days === d}
+                  disabled={exporting}
+                  onClick={() => {
+                    if (days !== d) {
+                      setReportFailed(false);
+                      setReport(null);
+                      setDays(d);
+                    }
+                  }}
                   className={`px-4 py-2 rounded-xl text-xs font-bold transition ${
                     days === d
                       ? 'bg-indigo-600 text-white shadow-xs'
@@ -475,186 +331,24 @@ export default function AdminDashboardPage() {
 
             <button
               onClick={handleExportCsv}
-              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition"
+              disabled={!analytics || reportFailed || loadingData || exporting}
+              className="disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition"
             >
               <Download className="w-4 h-4" />
-              匯出營收明細 CSV（Excel 相容）
+              {exporting ? '匯出中…' : '匯出營收明細 CSV（Excel 相容）'}
             </button>
           </div>
 
-          {/* 4 張 KPI 卡片 */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-2">
-              <div className="flex items-center justify-between text-slate-500 text-xs font-semibold">
-                <span>區間總營收</span>
-                <Wallet className="w-4 h-4 text-indigo-500" />
-              </div>
-              <p className="text-2xl font-extrabold text-slate-900">
-                NT$ {(analytics?.kpi.totalRevenue ?? 0).toLocaleString()}
-              </p>
-            </div>
-
-            <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-2">
-              <div className="flex items-center justify-between text-slate-500 text-xs font-semibold">
-                <span>已結帳訂單數</span>
-                <ShoppingBag className="w-4 h-4 text-orange-500" />
-              </div>
-              <p className="text-2xl font-extrabold text-slate-900">
-                {analytics?.kpi.paidOrderCount ?? 0} 筆
-              </p>
-            </div>
-
-            <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-2">
-              <div className="flex items-center justify-between text-slate-500 text-xs font-semibold">
-                <span>平均客單價（AOV）</span>
-                <TrendingUp className="w-4 h-4 text-emerald-500" />
-              </div>
-              <p className="text-2xl font-extrabold text-slate-900">
-                NT$ {analytics?.kpi.avgOrderValue ?? 0}
-              </p>
-            </div>
-
-            <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-2">
-              <div className="flex items-center justify-between text-slate-500 text-xs font-semibold">
-                <span>累計售出餐點</span>
-                <UtensilsCrossed className="w-4 h-4 text-sky-500" />
-              </div>
-              <p className="text-2xl font-extrabold text-slate-900">
-                {analytics?.kpi.totalItemsSold ?? 0} 份
-              </p>
-            </div>
-          </div>
-
-          {/* 圖表列：每日營收趨勢 + 尖峰時段分布 */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <section className="lg:col-span-7 bg-white rounded-3xl border border-slate-200 p-6 space-y-4">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">每日營收趨勢</h2>
-                <p className="text-xs text-slate-500">依據已結帳付款紀錄統計</p>
-              </div>
-              {!analytics || analytics.dailyRevenue.length === 0 ? (
-                <div className="h-64 flex items-center justify-center text-sm text-slate-400">
-                  此區間尚無結帳紀錄，請先透過 POS 完成結帳或匯入測試歷史資料
-                </div>
-              ) : (
-                <div className="h-64">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={analytics.dailyRevenue}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                      <XAxis dataKey="date" tick={{ fontSize: 12 }} />
-                      <YAxis tick={{ fontSize: 12 }} />
-                      <Tooltip
-                        formatter={(value) => [`NT$ ${Number(value || 0).toLocaleString()}`, '營收']}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="revenue"
-                        stroke="#4f46e5"
-                        fill="#e0e7ff"
-                        strokeWidth={2.5}
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </section>
-
-            <section className="lg:col-span-5 bg-white rounded-3xl border border-slate-200 p-6 space-y-4">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">尖峰時段訂單分布</h2>
-                <p className="text-xs text-slate-500">輔助安排內外場排班與備料</p>
-              </div>
-              {!analytics || analytics.hourlyDistribution.length === 0 ? (
-                <div className="h-64 flex items-center justify-center text-sm text-slate-400">
-                  尚無時段資料
-                </div>
-              ) : (
-                <div className="h-64">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={analytics.hourlyDistribution}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                      <XAxis dataKey="hour" tick={{ fontSize: 12 }} />
-                      <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
-                      <Tooltip formatter={(value) => [`${Number(value || 0)} 筆`, '訂單數']} />
-                      <Bar dataKey="orderCount" fill="#f97316" radius={[8, 8, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </section>
-          </div>
-
-          {/* 排行與付款方式佔比 */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <section className="lg:col-span-7 bg-white rounded-3xl border border-slate-200 p-6 space-y-4">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">熱銷品項排行 Top 8</h2>
-                <p className="text-xs text-slate-500">以歷史價格快照計算實際銷售貢獻</p>
-              </div>
-              {!analytics || analytics.topItems.length === 0 ? (
-                <p className="text-sm text-slate-400 py-8 text-center">尚無熱銷排行資料</p>
-              ) : (
-                <div className="space-y-3">
-                  {analytics.topItems.map((item, idx) => (
-                    <div key={item.name} className="space-y-1">
-                      <div className="flex items-center justify-between text-sm">
-                        <span className="font-semibold text-slate-800">
-                          <span className="inline-block w-5 text-indigo-600 font-bold">
-                            #{idx + 1}
-                          </span>
-                          {item.name}
-                        </span>
-                        <span className="text-xs text-slate-500">
-                          售出 <strong className="text-slate-900">{item.totalQty}</strong> 份・NT${' '}
-                          {item.totalRevenue.toLocaleString()}
-                        </span>
-                      </div>
-                      <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                        <div
-                          className="h-full bg-indigo-500 rounded-full"
-                          style={{ width: `${Math.round((item.totalQty / maxTopQty) * 100)}%` }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            <section className="lg:col-span-5 bg-white rounded-3xl border border-slate-200 p-6 space-y-4">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">付款方式佔比</h2>
-                <p className="text-xs text-slate-500">現金、刷卡與電子支付結構分析</p>
-              </div>
-              {!analytics || analytics.paymentMethods.length === 0 ? (
-                <p className="text-sm text-slate-400 py-8 text-center">尚無付款統計資料</p>
-              ) : (
-                <div className="space-y-4">
-                  {analytics.paymentMethods.map((pm) => {
-                    const pct = Math.round((pm.totalAmount / totalPayAmount) * 100);
-                    return (
-                      <div key={pm.method} className="space-y-1.5">
-                        <div className="flex justify-between text-sm">
-                          <span className="font-semibold text-slate-800">
-                            {PAYMENT_LABELS[pm.method] || pm.method}（{pm.count} 筆）
-                          </span>
-                          <span className="font-bold text-slate-900">
-                            NT$ {pm.totalAmount.toLocaleString()} ({pct}%)
-                          </span>
-                        </div>
-                        <div className="h-2.5 rounded-full bg-slate-100 overflow-hidden">
-                          <div
-                            className="h-full bg-emerald-500 rounded-full"
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-          </div>
+          {reportFailed && (
+            <p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+              報表暫時無法更新。{analytics ? '下方保留上次查詢結果。' : ''}請按「刷新」重試。
+            </p>
+          )}
+          {analytics ? (
+            <SalesReport analytics={analytics} />
+          ) : !reportFailed && (
+            <p role="status" className="text-center text-slate-500 py-12">正在讀取近 {days} 天的營運報表…</p>
+          )}
         </main>
       )}
 
@@ -791,7 +485,12 @@ export default function AdminDashboardPage() {
                           String(Number(item.price))
                         );
                         if (input !== null && input.trim() !== '') {
-                          handleUpdateMenuItem(item.id, { price: Number(input) });
+                          const price = Number(input);
+                          if (!Number.isFinite(price) || price < 0) {
+                            showToast('請輸入有效的售價');
+                            return;
+                          }
+                          handleUpdateMenuItem(item.id, { price });
                         }
                       }}
                       className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700"
@@ -806,9 +505,12 @@ export default function AdminDashboardPage() {
                           item.stock === null ? '' : String(item.stock)
                         );
                         if (input !== null) {
-                          handleUpdateMenuItem(item.id, {
-                            stock: input.trim() === '' ? null : Number(input),
-                          });
+                          const stock = input.trim() === '' ? null : Number(input);
+                          if (stock !== null && (!Number.isSafeInteger(stock) || stock < 0)) {
+                            showToast('庫存必須是非負整數');
+                            return;
+                          }
+                          handleUpdateMenuItem(item.id, { stock, expectedStock: item.stock });
                         }
                       }}
                       className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700"

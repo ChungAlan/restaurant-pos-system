@@ -11,6 +11,15 @@ CREATE TABLE IF NOT EXISTS users (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- 各裝置分開登入，登出只撤銷當次登入，保留同帳號的其他班台。
+CREATE TABLE IF NOT EXISTS staff_sessions (
+  id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  user_id INT NOT NULL,
+  expires_at TIMESTAMP NOT NULL,
+  CONSTRAINT fk_staff_sessions_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  INDEX idx_staff_sessions_expiry (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- 2. 桌位與 QR Code 驗證表（清桌時重置 session_token 防止離店後誤下單）
 CREATE TABLE IF NOT EXISTS dining_tables (
   id INT AUTO_INCREMENT PRIMARY KEY,
@@ -48,6 +57,8 @@ CREATE TABLE IF NOT EXISTS orders (
   order_no VARCHAR(32) NOT NULL UNIQUE,
   table_id INT NOT NULL,
   session_token VARCHAR(64) NOT NULL COMMENT '同桌多次加點可依此合併結帳',
+  request_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  request_hash CHAR(64) CHARACTER SET ascii NULL,
   status ENUM('PENDING', 'PREPARING', 'READY', 'SERVED', 'PAID', 'CANCELLED') NOT NULL DEFAULT 'PENDING',
   total_amount DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
   note VARCHAR(255) NULL,
@@ -55,7 +66,8 @@ CREATE TABLE IF NOT EXISTS orders (
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT fk_orders_table FOREIGN KEY (table_id) REFERENCES dining_tables(id),
   INDEX idx_orders_status_created (status, created_at),
-  INDEX idx_orders_table_session (table_id, session_token)
+  INDEX idx_orders_table_session (table_id, session_token),
+  UNIQUE KEY uq_order_request (table_id, session_token, request_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- 6. 訂單明細（含名稱與單價快照，確保日後調價不影響歷史營收報表）
@@ -66,6 +78,7 @@ CREATE TABLE IF NOT EXISTS order_items (
   item_name_snapshot VARCHAR(100) NOT NULL,
   unit_price_snapshot DECIMAL(10, 2) NOT NULL,
   quantity INT NOT NULL,
+  stock_deducted BOOLEAN NULL COMMENT '下單時是否扣庫存，NULL 為舊版訂單',
   options_json JSON NULL COMMENT '客製化規格，如 {"spicy": "微辣", "ice": "少冰"}',
   status ENUM('PENDING', 'PREPARING', 'READY', 'SERVED', 'CANCELLED') NOT NULL DEFAULT 'PENDING',
   CONSTRAINT fk_order_items_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
@@ -84,5 +97,6 @@ CREATE TABLE IF NOT EXISTS payments (
   paid_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_payments_order FOREIGN KEY (order_id) REFERENCES orders(id),
   CONSTRAINT fk_payments_cashier FOREIGN KEY (cashier_id) REFERENCES users(id),
+  UNIQUE KEY uq_payment_order (order_id),
   INDEX idx_payments_paid_at (paid_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

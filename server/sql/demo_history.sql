@@ -1,11 +1,13 @@
 SET NAMES utf8mb4;
 
+START TRANSACTION;
+
 INSERT INTO orders (order_no, table_id, session_token, status, total_amount, created_at) VALUES
   ('ORD-DEMO-01', 1, 'demo-hist-1', 'PAID', 680.00, DATE_SUB(NOW(), INTERVAL 4 DAY) - INTERVAL 2 HOUR),
-  ('ORD-DEMO-02', 2, 'demo-hist-2', 'PAID', 560.00, DATE_SUB(NOW(), INTERVAL 3 DAY) - INTERVAL 1 HOUR),
-  ('ORD-DEMO-03', 3, 'demo-hist-3', 'PAID', 940.00, DATE_SUB(NOW(), INTERVAL 2 DAY) + INTERVAL 3 HOUR),
+  ('ORD-DEMO-02', 2, 'demo-hist-2', 'PAID', 520.00, DATE_SUB(NOW(), INTERVAL 3 DAY) - INTERVAL 1 HOUR),
+  ('ORD-DEMO-03', 3, 'demo-hist-3', 'PAID', 840.00, DATE_SUB(NOW(), INTERVAL 2 DAY) + INTERVAL 3 HOUR),
   ('ORD-DEMO-04', 4, 'demo-hist-4', 'PAID', 720.00, DATE_SUB(NOW(), INTERVAL 1 DAY) - INTERVAL 3 HOUR),
-  ('ORD-DEMO-05', 1, 'demo-hist-5', 'PAID', 815.00, DATE_SUB(NOW(), INTERVAL 1 DAY) + INTERVAL 2 HOUR);
+  ('ORD-DEMO-05', 1, 'demo-hist-5', 'PAID', 775.00, DATE_SUB(NOW(), INTERVAL 1 DAY) + INTERVAL 2 HOUR);
 
 INSERT INTO order_items (order_id, menu_item_id, item_name_snapshot, unit_price_snapshot, quantity, status)
 SELECT id, 1, '炙燒松露牛排丼', 280.00, 2, 'SERVED' FROM orders WHERE order_no = 'ORD-DEMO-01'
@@ -34,3 +36,5 @@ UNION ALL
 SELECT id, 'CASH', total_amount, 1000.00, 1000.00 - total_amount, created_at FROM orders WHERE order_no = 'ORD-DEMO-04'
 UNION ALL
 SELECT id, 'CARD', total_amount, total_amount, 0.00, created_at FROM orders WHERE order_no = 'ORD-DEMO-05';
+
+COMMIT;

@@ -2,9 +2,13 @@
   "name": "server",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "main": "dist/index.js",
   "scripts": {
     "dev": "tsx watch src/index.ts",
+    "db:init": "tsx src/initDb.ts",
+    "db:migrate": "tsx src/initDb.ts --schema-only",
+    "test": "node --import tsx --test test/orders.test.mjs test/analytics.test.mjs",
+    "typecheck": "tsc --noEmit",
     "build": "tsc",
     "start": "node dist/index.js"
   },

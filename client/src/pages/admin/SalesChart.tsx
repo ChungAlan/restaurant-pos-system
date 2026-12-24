@@ -1,0 +1,44 @@
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import type { AnalyticsData } from './SalesReport';
+
+type ChartProps =
+  | { type: 'daily'; data: AnalyticsData['dailyRevenue'] }
+  | { type: 'hourly'; data: AnalyticsData['hourlyDistribution'] };
+
+const money = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 2 });
+
+export default function SalesChart({ type, data }: ChartProps) {
+  return (
+    <div className="h-64">
+      <ResponsiveContainer width="100%" height="100%">
+        {type === 'daily' ? (
+          <AreaChart data={data}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+            <XAxis dataKey="date" tickFormatter={(date: string) => date.slice(5)} tick={{ fontSize: 12 }} minTickGap={16} />
+            <YAxis tick={{ fontSize: 12 }} />
+            <Tooltip formatter={(value) => [`NT$ ${money.format(Number(value || 0))}`, '營收']} />
+            <Area type="linear" dataKey="revenue" stroke="#4f46e5" fill="#e0e7ff" strokeWidth={2.5} />
+          </AreaChart>
+        ) : (
+          <BarChart data={data}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+            <XAxis dataKey="hour" tick={{ fontSize: 12 }} minTickGap={12} />
+            <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
+            <Tooltip formatter={(value) => [`${Number(value || 0)} 筆`, '訂單數']} />
+            <Bar dataKey="orderCount" fill="#f97316" radius={[8, 8, 0, 0]} />
+          </BarChart>
+        )}
+      </ResponsiveContainer>
+    </div>
+  );
+}

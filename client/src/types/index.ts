@@ -56,6 +56,7 @@ export interface PosTable {
 
 export interface CheckoutReceipt {
   tableCode: string;
+  cashier: { id: number; username: string; displayName: string };
   orderCount: number;
   method: 'CASH' | 'CARD' | 'LINE_PAY';
   totalDue: number;
