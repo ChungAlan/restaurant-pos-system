@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import dayjs from 'dayjs';
@@ -12,6 +12,7 @@ import {
   CheckCircle2,
   AlertCircle,
 } from 'lucide-react';
+import { socket } from '../../lib/socket';
 import type { CartItem, Category, MenuItem, OrderRecord } from '../../types';
 
 const ORDER_STATUS_LABEL: Record<string, { text: string; color: string }> = {
@@ -42,32 +43,121 @@ export default function CustomerOrderPage() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const loadInitialData = async () => {
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const [sessionRes, menuRes] = await Promise.all([
-        axios.get(`/api/tables/${tableCode}/session`, { params: { token } }),
-        axios.get('/api/menu'),
-      ]);
-      setOrders(sessionRes.data.orders || []);
-      setCategories(menuRes.data.categories || []);
-      setMenuItems(menuRes.data.items || []);
-    } catch (err) {
-      if (axios.isAxiosError(err) && err.response?.data?.message) {
-        setErrorMsg(err.response.data.message);
-      } else {
-        setErrorMsg('無法載入點餐頁面，請確認網路連線或重新掃描 QR Code');
-      }
-    } finally {
-      setLoading(false);
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
     }
-  };
+    toastTimerRef.current = setTimeout(() => {
+      setToastMsg(null);
+      toastTimerRef.current = null;
+    }, 3000);
+  }, []);
 
   useEffect(() => {
-    loadInitialData();
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const fetchSessionAndMenu = useCallback(async () => {
+    const [sessionRes, menuRes] = await Promise.all([
+      axios.get(`/api/tables/${tableCode}/session`, { params: { token } }),
+      axios.get('/api/menu'),
+    ]);
+    return {
+      orders: (sessionRes.data.orders || []) as OrderRecord[],
+      categories: (menuRes.data.categories || []) as Category[],
+      items: (menuRes.data.items || []) as MenuItem[],
+    };
   }, [tableCode, token]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function init() {
+      try {
+        const data = await fetchSessionAndMenu();
+        if (cancelled) return;
+        setOrders(data.orders);
+        setCategories(data.categories);
+        setMenuItems(data.items);
+        setErrorMsg(null);
+      } catch (err) {
+        if (cancelled) return;
+        if (axios.isAxiosError(err) && err.response?.data?.message) {
+          setErrorMsg(err.response.data.message);
+        } else {
+          setErrorMsg('無法載入點餐頁面，請確認網路連線或重新掃描 QR Code');
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    }
+
+    init();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchSessionAndMenu]);
+
+  useEffect(() => {
+    if (!tableCode || !token) return;
+
+    const roomName = `table:${tableCode}`;
+
+    const handleConnect = () => {
+      socket.emit('join_room', roomName);
+    };
+
+    // 同桌其他人送出新單時，自動插進「已點紀錄」
+    const handleOrderCreated = (newOrder: OrderRecord) => {
+      setOrders((prev) => {
+        if (prev.some((o) => o.id === newOrder.id)) return prev;
+        return [newOrder, ...prev];
+      });
+    };
+
+    // 廚房或外場更新訂單狀態時，即時更新對應訂單的狀態標籤
+    const handleStatusUpdated = (payload: {
+      orderId: number;
+      status: OrderRecord['status'];
+    }) => {
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === payload.orderId ? { ...o, status: payload.status } : o
+        )
+      );
+      if (payload.status === 'PREPARING') {
+        showToast('廚房已接單，開始製作您的餐點！');
+      } else if (payload.status === 'READY') {
+        showToast('您的餐點已製作完成，即將為您送上！');
+      }
+    };
+
+    socket.on('connect', handleConnect);
+    socket.on('order_created', handleOrderCreated);
+    socket.on('order_status_updated', handleStatusUpdated);
+
+    if (socket.connected) {
+      handleConnect();
+    } else {
+      socket.connect();
+    }
+
+    return () => {
+      socket.off('connect', handleConnect);
+      socket.off('order_created', handleOrderCreated);
+      socket.off('order_status_updated', handleStatusUpdated);
+    };
+  }, [tableCode, token, showToast]);
 
   const filteredItems = useMemo(() => {
     if (selectedCategoryId === 'ALL') return menuItems;
@@ -78,24 +168,28 @@ export default function CustomerOrderPage() {
     cart.find((c) => c.menuItem.id === menuItemId)?.quantity || 0;
 
   const updateCart = (menuItem: MenuItem, delta: number) => {
-    setCart((prev) => {
-      const existing = prev.find((c) => c.menuItem.id === menuItem.id);
-      const currentQty = existing ? existing.quantity : 0;
-      const nextQty = currentQty + delta;
+    const existing = cart.find((c) => c.menuItem.id === menuItem.id);
+    const currentQty = existing ? existing.quantity : 0;
+    const nextQty = currentQty + delta;
 
-      if (nextQty <= 0) {
+    if (menuItem.stock !== null && nextQty > menuItem.stock) {
+      showToast(`「${menuItem.name}」目前最多僅剩 ${menuItem.stock} 份`);
+      return;
+    }
+
+    setCart((prev) => {
+      const target = prev.find((c) => c.menuItem.id === menuItem.id);
+      const qty = (target ? target.quantity : 0) + delta;
+
+      if (qty <= 0) {
         return prev.filter((c) => c.menuItem.id !== menuItem.id);
       }
-      if (menuItem.stock !== null && nextQty > menuItem.stock) {
-        showToast(`「${menuItem.name}」目前最多僅剩 ${menuItem.stock} 份`);
-        return prev;
-      }
-      if (existing) {
+      if (target) {
         return prev.map((c) =>
-          c.menuItem.id === menuItem.id ? { ...c, quantity: nextQty } : c
+          c.menuItem.id === menuItem.id ? { ...c, quantity: qty } : c
         );
       }
-      return [...prev, { menuItem, quantity: nextQty }];
+      return [...prev, { menuItem, quantity: qty }];
     });
   };
 
@@ -104,11 +198,6 @@ export default function CustomerOrderPage() {
     () => cart.reduce((sum, c) => sum + Number(c.menuItem.price) * c.quantity, 0),
     [cart]
   );
-
-  const showToast = (msg: string) => {
-    setToastMsg(msg);
-    setTimeout(() => setToastMsg(null), 3000);
-  };
 
   const handleSubmitOrder = async () => {
     if (cart.length === 0 || submitting) return;
@@ -128,7 +217,12 @@ export default function CustomerOrderPage() {
       setNote('');
       setIsCartOpen(false);
       showToast('點餐成功！訂單已送往廚房');
-      await loadInitialData(); // 重新拉取最新庫存與已點清單
+
+      // 重新拉取最新庫存與已點清單
+      const latest = await fetchSessionAndMenu();
+      setOrders(latest.orders);
+      setCategories(latest.categories);
+      setMenuItems(latest.items);
       setActiveTab('ORDERS');
     } catch (err) {
       if (axios.isAxiosError(err) && err.response?.data?.message) {
