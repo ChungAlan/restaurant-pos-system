@@ -6,6 +6,7 @@ import { Server } from 'socket.io';
 import { pool } from './db.js';
 
 import { createOrderRouter } from './routes/orderRoutes.js';
+import { createPosRouter } from './routes/posRoutes.js';
 
 dotenv.config();
 
@@ -41,6 +42,7 @@ app.get('/api/menu', async (_req, res) => {
 });
 
 app.use('/api', createOrderRouter(io));
+app.use('/api', createPosRouter(io));
 
 io.on('connection', (socket) => {
   console.log(`Client connected: ${socket.id}`);

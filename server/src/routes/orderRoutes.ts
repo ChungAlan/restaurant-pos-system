@@ -121,6 +121,12 @@ export function createOrderRouter(io: Server) {
         return;
       }
 
+      if (tables[0].status === 'NEEDS_CLEANING') {
+        await connection.rollback();
+        res.status(409).json({ message: '本桌已完成結帳，如需重新用餐請洽服務人員清桌' });
+        return;
+      }
+
       const table = tables[0];
 
       // (2) 依 ID 排序鎖定餐點資料（ORDER BY id ASC 可避免併發死鎖）
