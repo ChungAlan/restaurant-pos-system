@@ -1,5 +1,6 @@
 import { BrowserRouter, Link, Route, Routes } from 'react-router-dom';
 import CustomerOrderPage from './pages/customer/CustomerOrderPage';
+import KitchenKdsPage from './pages/kitchen/KitchenKdsPage';
 
 function HomeLauncher() {
   return (
@@ -72,7 +73,7 @@ export default function App() {
       <Routes>
         <Route path="/" element={<HomeLauncher />} />
         <Route path="/order/:tableCode" element={<CustomerOrderPage />} />
-        <Route path="/kitchen" element={<PlaceholderPage title="廚房內場 KDS 看板" />} />
+        <Route path="/kitchen" element={<KitchenKdsPage />} />
         <Route path="/pos" element={<PlaceholderPage title="外場收銀 POS" />} />
         <Route path="/admin" element={<PlaceholderPage title="老闆營運報表後台" />} />
       </Routes>

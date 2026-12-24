@@ -31,6 +31,7 @@ export interface OrderItemRecord {
 export interface OrderRecord {
   id: number;
   order_no: string;
+  table_code?: string;
   status: 'PENDING' | 'PREPARING' | 'READY' | 'SERVED' | 'PAID' | 'CANCELLED';
   total_amount: number;
   note: string | null;

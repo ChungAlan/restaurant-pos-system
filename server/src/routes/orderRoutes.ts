@@ -264,5 +264,128 @@ export function createOrderRouter(io: Server) {
     }
   });
 
+  // 3. 取得所有進行中的訂單（給廚房 KDS 與外場出餐追蹤，避開 N+1 查詢）
+  router.get('/orders/active', async (_req, res) => {
+    try {
+      const [orders] = await pool.query<RowDataPacket[]>(
+        `SELECT o.id, o.order_no, o.table_id, t.table_code, o.status, o.total_amount, o.note, o.created_at
+         FROM orders o
+         INNER JOIN dining_tables t ON o.table_id = t.id
+         WHERE o.status IN ('PENDING', 'PREPARING', 'READY')
+         ORDER BY o.created_at ASC`
+      );
+
+      if (orders.length === 0) {
+        res.json({ orders: [] });
+        return;
+      }
+
+      const orderIds = orders.map((o) => o.id);
+      const [allItems] = await pool.query<RowDataPacket[]>(
+        `SELECT id, order_id, item_name_snapshot, unit_price_snapshot, quantity, options_json, status
+         FROM order_items
+         WHERE order_id IN (?)
+         ORDER BY id ASC`,
+        [orderIds]
+      );
+
+      const itemsByOrderId = new Map<number, RowDataPacket[]>();
+      for (const item of allItems) {
+        const list = itemsByOrderId.get(item.order_id) || [];
+        list.push(item);
+        itemsByOrderId.set(item.order_id, list);
+      }
+
+      const result = orders.map((order) => ({
+        ...order,
+        total_amount: Number(order.total_amount),
+        items: itemsByOrderId.get(order.id) || [],
+      }));
+
+      res.json({ orders: result });
+    } catch (error) {
+      console.error('Failed to fetch active orders:', error);
+      res.status(500).json({ message: '無法取得進行中訂單' });
+    }
+  });
+
+  // 4. 更新訂單狀態（廚房接單、出餐、外場送達）
+  router.patch('/orders/:id/status', async (req, res) => {
+    const orderId = Number(req.params.id);
+    const { status: nextStatus } = req.body as { status?: string };
+
+    const ALLOWED_TRANSITIONS: Record<string, string[]> = {
+      PENDING: ['PREPARING', 'CANCELLED'],
+      PREPARING: ['READY', 'CANCELLED'],
+      READY: ['SERVED'],
+    };
+
+    if (!Number.isInteger(orderId) || !nextStatus) {
+      res.status(400).json({ message: '無效的訂單編號或狀態' });
+      return;
+    }
+
+    const connection = await pool.getConnection();
+
+    try {
+      await connection.beginTransaction();
+
+      const [rows] = await connection.query<RowDataPacket[]>(
+        `SELECT o.id, o.order_no, o.status, t.table_code
+         FROM orders o
+         INNER JOIN dining_tables t ON o.table_id = t.id
+         WHERE o.id = ?
+         FOR UPDATE`,
+        [orderId]
+      );
+
+      if (rows.length === 0) {
+        await connection.rollback();
+        res.status(404).json({ message: '找不到該筆訂單' });
+        return;
+      }
+
+      const currentOrder = rows[0];
+      const allowedNext = ALLOWED_TRANSITIONS[currentOrder.status] || [];
+
+      if (!allowedNext.includes(nextStatus)) {
+        await connection.rollback();
+        res.status(400).json({
+          message: `無法將訂單從 ${currentOrder.status} 變更為 ${nextStatus}`,
+        });
+        return;
+      }
+
+      await connection.query('UPDATE orders SET status = ? WHERE id = ?', [nextStatus, orderId]);
+      await connection.query('UPDATE order_items SET status = ? WHERE order_id = ?', [
+        nextStatus,
+        orderId,
+      ]);
+
+      await connection.commit();
+
+      const payload = {
+        orderId,
+        order_no: currentOrder.order_no,
+        table_code: currentOrder.table_code,
+        status: nextStatus,
+        updated_at: new Date().toISOString(),
+      };
+
+      // 同步推播給廚房、外場與該桌顧客
+      io.to('kitchen').emit('order_status_updated', payload);
+      io.to('pos').emit('order_status_updated', payload);
+      io.to(`table:${currentOrder.table_code}`).emit('order_status_updated', payload);
+
+      res.json({ message: '狀態更新成功', ...payload });
+    } catch (error) {
+      await connection.rollback();
+      console.error('Failed to update order status:', error);
+      res.status(500).json({ message: '更新訂單狀態失敗' });
+    } finally {
+      connection.release();
+    }
+  });
+
   return router;
 }
