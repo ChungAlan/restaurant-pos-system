@@ -38,3 +38,28 @@ export interface OrderRecord {
   created_at: string;
   items: OrderItemRecord[];
 }
+
+export type TableStatus = 'AVAILABLE' | 'OCCUPIED' | 'NEEDS_CLEANING';
+
+export interface PosTable {
+  id: number;
+  table_code: string;
+  capacity: number;
+  status: TableStatus;
+  session_token: string;
+  updated_at: string;
+  unpaid_total: number;
+  order_count: number;
+  ready_order_count: number;
+  orders: OrderRecord[];
+}
+
+export interface CheckoutReceipt {
+  tableCode: string;
+  orderCount: number;
+  method: 'CASH' | 'CARD' | 'LINE_PAY';
+  totalDue: number;
+  amountPaid: number;
+  changeGiven: number;
+  paidAt: string;
+}

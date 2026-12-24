@@ -142,9 +142,17 @@ export default function CustomerOrderPage() {
       }
     };
 
+    // 外場清桌重置 Token 時，立即讓舊頁面失效
+    const handleSessionReset = (payload: { message?: string }) => {
+      setErrorMsg(
+        payload.message || '本桌已完成結帳與清桌，如需再次點餐請重新掃描桌上 QR Code。'
+      );
+    };
+
     socket.on('connect', handleConnect);
     socket.on('order_created', handleOrderCreated);
     socket.on('order_status_updated', handleStatusUpdated);
+    socket.on('session_reset', handleSessionReset);
 
     if (socket.connected) {
       handleConnect();
@@ -156,6 +164,7 @@ export default function CustomerOrderPage() {
       socket.off('connect', handleConnect);
       socket.off('order_created', handleOrderCreated);
       socket.off('order_status_updated', handleStatusUpdated);
+      socket.off('session_reset', handleSessionReset);
     };
   }, [tableCode, token, showToast]);
 
@@ -281,22 +290,20 @@ export default function CustomerOrderPage() {
         <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-xl">
           <button
             onClick={() => setActiveTab('MENU')}
-            className={`py-2 text-sm font-medium rounded-lg flex items-center justify-center gap-1.5 transition ${
-              activeTab === 'MENU'
+            className={`py-2 text-sm font-medium rounded-lg flex items-center justify-center gap-1.5 transition ${activeTab === 'MENU'
                 ? 'bg-white text-orange-600 shadow-sm'
                 : 'text-slate-600'
-            }`}
+              }`}
           >
             <UtensilsCrossed className="w-4 h-4" />
             瀏覽菜單
           </button>
           <button
             onClick={() => setActiveTab('ORDERS')}
-            className={`py-2 text-sm font-medium rounded-lg flex items-center justify-center gap-1.5 transition ${
-              activeTab === 'ORDERS'
+            className={`py-2 text-sm font-medium rounded-lg flex items-center justify-center gap-1.5 transition ${activeTab === 'ORDERS'
                 ? 'bg-white text-orange-600 shadow-sm'
                 : 'text-slate-600'
-            }`}
+              }`}
           >
             <ClipboardList className="w-4 h-4" />
             已點紀錄 ({orders.length})
@@ -311,11 +318,10 @@ export default function CustomerOrderPage() {
           <div className="flex gap-2 overflow-x-auto pb-1">
             <button
               onClick={() => setSelectedCategoryId('ALL')}
-              className={`px-3.5 py-1.5 rounded-full text-sm font-medium shrink-0 transition ${
-                selectedCategoryId === 'ALL'
+              className={`px-3.5 py-1.5 rounded-full text-sm font-medium shrink-0 transition ${selectedCategoryId === 'ALL'
                   ? 'bg-orange-500 text-white'
                   : 'bg-white text-slate-600 border border-slate-200'
-              }`}
+                }`}
             >
               全部餐點
             </button>
@@ -323,11 +329,10 @@ export default function CustomerOrderPage() {
               <button
                 key={cat.id}
                 onClick={() => setSelectedCategoryId(cat.id)}
-                className={`px-3.5 py-1.5 rounded-full text-sm font-medium shrink-0 transition ${
-                  selectedCategoryId === cat.id
+                className={`px-3.5 py-1.5 rounded-full text-sm font-medium shrink-0 transition ${selectedCategoryId === cat.id
                     ? 'bg-orange-500 text-white'
                     : 'bg-white text-slate-600 border border-slate-200'
-                }`}
+                  }`}
               >
                 {cat.name}
               </button>
@@ -350,11 +355,10 @@ export default function CustomerOrderPage() {
                       <h2 className="font-bold text-slate-800">{item.name}</h2>
                       {item.stock !== null && (
                         <span
-                          className={`text-xs px-2 py-0.5 rounded-full ${
-                            isSoldOut
+                          className={`text-xs px-2 py-0.5 rounded-full ${isSoldOut
                               ? 'bg-slate-200 text-slate-500'
                               : 'bg-rose-50 text-rose-600'
-                          }`}
+                            }`}
                         >
                           {isSoldOut ? '已售完' : `限量剩 ${item.stock} 份`}
                         </span>
