@@ -51,7 +51,7 @@ docker compose up -d --build --wait
 | `POS_JWT_SECRET` | API 簽章用金鑰，換發後原有登入會失效 |
 | `POS_NODE_ENV` | 預設 `development`，供本機 HTTP 體驗。前端仍使用 Vite 正式建置 |
 
-本機版只綁定 `127.0.0.1`，手機無法直接掃碼連入。對外部署前需設定 HTTPS、正式員工帳號及 `POS_NODE_ENV=production`。正式模式會要求 Secure Cookie、拒絕短密碼，且不會在空資料庫建立展示帳號。
+本機版只綁定 `127.0.0.1`，手機無法直接掃碼連入。對外部署前需設定 HTTPS、正式員工帳號及 `POS_NODE_ENV=production`。正式模式會要求 Secure Cookie 並拒絕短密碼。只有明確提供三組不同的初始密碼時，才會在空資料庫建立展示帳號。
 
 容器版啟動時只在空的展示資料庫建立基本帳號、桌位和菜單，不會匯入歷史訂單。停止並移除容器後，具名資料卷 `restaurant-pos-stack_mysql_data` 仍會保留。避免對有需要保留的交易資料執行帶 `--volumes` 的刪除指令。
 
@@ -60,6 +60,32 @@ docker compose ps
 docker compose logs --tail 50 api web
 docker compose down
 ```
+
+## 用臨時 HTTPS 網址展示手機點餐
+
+使用 Node.js 24、Docker Compose 2.24.4 以上及能連到網際網路的 Docker 主機。先確認可以公開展示站，再從專案根目錄啟動。
+
+```powershell
+node scripts/preview.mjs up
+```
+
+[啟動程式](scripts/preview.mjs) 以 [Compose 展示設定](compose.preview.yml) 建立獨立的 `restaurant-pos-preview` 專案，再透過 [Cloudflare Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) 對外提供 HTTPS 網址。任何知道網址的人都可以開啟首頁和公開菜單。請只使用展示資料，勿輸入真實客戶資訊。
+
+- 前後端與 MySQL 在本機 Docker 執行。請保持電腦開機、連網並避免休眠。隧道停止後網址失效，重新建立時會換網址。
+- 只有隧道服務可以對外連線。Nginx、API 與 MySQL 使用內部網路，沒有發佈主機連接埠。原本的開發資料庫和 8080 展示環境均保留。
+- `.env.preview-staff.local` 內的 `PREVIEW_CASHIER`、`PREVIEW_CHEF`、`PREVIEW_BOSS` 分別是 `cashier`、`chef`、`boss` 的密碼。首次啟動時隨機產生，資料庫只存 bcrypt 雜湊。請保留此檔和 `.env.preview.local`，兩者均已排除於 Git。修改檔案不會重設資料庫內既有密碼。
+- 從同一個 HTTPS 網址進入 `/pos`、`/kitchen`、`/admin` 或 `/demo`。在收銀台選桌並按「顯示點餐碼」。換網址或清桌後，請重新取得圖碼。
+
+查看網址及服務狀態，或在展示結束後關閉外部存取。關閉會保留展示站資料卷。
+
+```powershell
+node scripts/preview.mjs status
+node scripts/preview.mjs down
+```
+
+### 首次公開驗收
+
+在**尚無訂單的獨立展示站**可手動執行 `npm --prefix client run test:preview`。請先安裝前端套件及 Playwright 瀏覽器。此操作會新增測試紅茶、兩筆合計 350 元的已付款訂單及一筆取消單，並驗證 HTTPS 導向、WSS、登入 Cookie、掃碼、送餐、結帳、報表、CSV 和清桌。已有訂單時測試會停止，以免重複入帳。一般 CI 只測試隔離容器，不開啟公開隧道。
 
 ## 本機開發
 
@@ -139,6 +165,16 @@ npm --prefix client run test:bundle
 ## 登入與權限
 
 本機示範帳號的初始密碼為 `123456`。每個帳號只可使用自己的工作台。首頁不會公開所有餐桌的點餐連結。
+
+### 顧客用手機掃碼
+
+1. 外場從手機可連線的 HTTPS 網址登入 `/pos`，選擇桌位並按「顯示點餐碼」。在本機 `localhost` 或 `127.0.0.1` 示範時，請用「開啟點餐頁」。
+2. 請顧客用相機掃描畫面上的 QR Code，確認桌號後送單。圖碼由收銀台直接產生，內含此次用餐的憑證，請只出示給同桌顧客。
+3. 結帳後收銀台會隱藏點餐碼。完成清桌後，舊碼失效，請重新出示新碼。這種圖碼不適合印成永久桌貼。
+
+瀏覽器測試會擷取畫面上的 QR Code，從像素解碼並用行動版視窗開啟，再檢查清桌前後的連結。實體手機的相機辨識與網路連線需要另外驗收。
+
+### 角色與權限
 
 | 身分 | 入口 | 示範帳號 | 允許的操作 |
 | --- | --- | --- | --- |

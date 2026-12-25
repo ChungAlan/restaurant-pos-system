@@ -72,6 +72,21 @@ const payments = t => sql(
   'SELECT p.* FROM payments p JOIN orders o ON o.id = p.order_id WHERE o.table_id = ?', [t.id]
 );
 
+test('用標頭取得桌次時不快取，拒絕錯桌，仍接受舊版連結', async () => {
+  const table = await openTable();
+  const other = await openTable();
+  const endpoint = base + '/api/tables/' + table.tableCode + '/session';
+  const result = await fetch(endpoint, { headers: { 'X-Table-Session': table.sessionToken } });
+  assert.equal(result.status, 200);
+  assert.match(result.headers.get('cache-control'), /no-store/);
+  assert.equal((await result.json()).table.tableCode, table.tableCode);
+  const wrong = await fetch(endpoint + '?token=' + table.sessionToken, {
+    headers: { 'X-Table-Session': other.sessionToken },
+  });
+  assert.equal(wrong.status, 403);
+  assert.equal((await session(table)).status, 200);
+});
+
 test('同一請求並行重送只建立一次，重試回傳原單，主動加點可再次成立', async () => {
   const table = await openTable();
   const item = await menuItem(2);

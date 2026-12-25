@@ -7,7 +7,6 @@ import {
   Banknote,
   CheckCircle2,
   CreditCard,
-  ExternalLink,
   Receipt,
   RefreshCw,
   RotateCcw,
@@ -20,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useStaff } from '../../lib/staff';
 import { useLatestRequest } from '../../lib/useLatestRequest';
+import TableQr from './TableQr';
 import type { CheckoutReceipt, OrderRecord, PosTable, TableStatus } from '../../types';
 
 const TABLE_STATUS_STYLE: Record<
@@ -401,7 +401,7 @@ export default function PosCashierPage() {
           ) : (
             <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
               {/* 面板標頭 */}
-              <div className="p-5 bg-slate-900 text-white flex items-center justify-between">
+              <div className="p-5 bg-slate-900 text-white flex flex-wrap gap-3 items-center justify-between">
                 <div>
                   <div className="flex items-center gap-2">
                     <h2 className="text-2xl font-extrabold">{selectedTable.table_code} 桌</h2>
@@ -413,21 +413,10 @@ export default function PosCashierPage() {
                       {TABLE_STATUS_STYLE[selectedTable.status].label}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-400 font-mono mt-1">
-                    QR Token: {selectedTable.session_token}
-                  </p>
                 </div>
-
-                {/* 直接用此桌最新 Token 開啟顧客點餐頁（測試清桌重置超方便） */}
-                <a
-                  href={`/order/${selectedTable.table_code}?token=${selectedTable.session_token}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  開啟點餐頁
-                </a>
+                {selectedTable.status !== 'NEEDS_CLEANING' && (
+                  <TableQr key={selectedTable.session_token} table={selectedTable} />
+                )}
               </div>
 
               <div className="p-5 space-y-5">
@@ -682,7 +671,7 @@ export default function PosCashierPage() {
                       className="w-full py-3.5 rounded-2xl bg-sky-600 hover:bg-sky-700 disabled:bg-slate-300 text-white font-bold text-base flex items-center justify-center gap-2 transition"
                     >
                       <RotateCcw className="w-4 h-4" />
-                      {submitting ? '重置中...' : '完成清桌並重置 QR Code Token'}
+                      {submitting ? '重置中...' : '完成清桌並更新點餐碼'}
                     </button>
                   </div>
                 )}

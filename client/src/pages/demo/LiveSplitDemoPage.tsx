@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useStaff } from '../../lib/staff';
+import { orderLink } from '../../lib/orderLink';
 import { ArrowLeft, MonitorPlay, RefreshCw } from 'lucide-react';
 import type { PosTable } from '../../types';
 
@@ -37,9 +38,7 @@ export default function LiveSplitDemoPage() {
   }, [loadTables]);
 
   const currentTable = tables.find((t) => t.table_code === selectedTableCode) || tables[0];
-  const customerUrl = currentTable
-    ? `/order/${currentTable.table_code}?token=${currentTable.session_token}`
-    : '';
+  const customerUrl = currentTable ? orderLink(currentTable) : '';
 
   const handleRefreshCustomerToken = async () => {
     await loadTables();

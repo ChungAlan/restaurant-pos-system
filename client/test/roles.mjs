@@ -1,15 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
+import { scanTable } from './scan.mjs';
 
 const button = (page, name) => page.getByRole('button', { name });
 const visible = (page, text) => page.getByText(text, { exact: true }).waitFor();
-
-async function login(page, username) {
-  await page.getByLabel('帳號').fill(username);
-  await page.getByLabel('密碼').fill('123456');
-  await button(page, /^登入/).click();
-}
 
 async function order(customer, name) {
   await button(customer, '加入 ' + name).click();
@@ -18,18 +13,26 @@ async function order(customer, name) {
   await visible(customer, '等待接單');
 }
 
-export async function testRoles(t, baseURL, manifest) {
+export async function testRoles(t, baseURL, manifest, credentials) {
   const browser = await chromium.launch({
     channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined),
   });
   try {
-    await exerciseRoles(t, browser, baseURL, manifest);
+    await exerciseRoles(t, browser, baseURL, manifest, credentials);
   } finally {
     await browser.close();
   }
 }
 
-async function exerciseRoles(t, browser, baseURL, manifest) {
+async function exerciseRoles(t, browser, baseURL, manifest, credentials) {
+  async function login(page, username) {
+    const password = credentials ? credentials[username] : '123456';
+    assert.ok(password, '缺少測試用員工密碼');
+    await page.getByLabel('帳號').fill(username);
+    await page.getByLabel('密碼').fill(password);
+    await button(page, /^登入/).click();
+  }
+
   const entries = new Map(Object.values(manifest)
     .filter(chunk => chunk.isDynamicEntry)
     .map(chunk => ['/' + chunk.file, chunk.name]));
@@ -39,9 +42,11 @@ async function exerciseRoles(t, browser, baseURL, manifest) {
   async function open(path, mobile = false) {
     const page = await browser.newPage({
       baseURL,
+      isMobile: mobile,
+      hasTouch: mobile,
       viewport: mobile ? { width: 390, height: 844 } : { width: 1600, height: 960 },
     });
-    page.setDefaultTimeout(12_000);
+    page.setDefaultTimeout(credentials ? 30_000 : 12_000);
     const loaded = new Set();
     requests.set(page, loaded);
     page.on('request', request => {
@@ -94,13 +99,21 @@ async function exerciseRoles(t, browser, baseURL, manifest) {
     const pos = await open('/pos');
     await login(pos, 'cashier');
     await visible(pos, '即時同步中');
+    if (credentials) {
+      for (const page of [admin, kitchen, pos]) {
+        const cookies = await page.context().cookies();
+        assert.ok(cookies.some(c => c.name.startsWith('pos_staff_') && c.secure && c.httpOnly && c.sameSite === 'Strict'));
+      }
+    }
     await button(pos, /B1/).click();
-    await visible(pos, 'B1 桌');
+    await pos.getByRole('heading', { name: 'B1 桌', exact: true }).waitFor();
     assert.deepEqual([...requests.get(pos)], ['StaffGate', 'PosCashierPage']);
-    const qr = pos.getByRole('link', { name: '開啟點餐頁' });
-    const link = await qr.getAttribute('href');
+    const link = await scanTable(pos, 'B1');
     const customer = await open(link, true);
     await visible(customer, '桌號 B1');
+    await customer.reload();
+    await visible(customer, '桌號 B1');
+    assert.ok(await customer.locator('html').evaluate(root => root.scrollWidth <= root.clientWidth));
     assert.deepEqual([...requests.get(customer)], ['CustomerOrderPage']);
 
     await button(admin, /菜單與庫存/).click();
@@ -162,7 +175,13 @@ async function exerciseRoles(t, browser, baseURL, manifest) {
     await button(pos, /完成清桌/).click();
     await visible(customer, '無法進入點餐');
     await button(pos, /完成清桌/).waitFor({ state: 'hidden' });
-    assert.notEqual(await qr.getAttribute('href'), link);
+    const newLink = await scanTable(pos, 'B1');
+    assert.ok(newLink !== link, '清桌後應產生不同的點餐碼');
+    await customer.reload();
+    await visible(customer, '無法進入點餐');
+    await customer.goto(newLink);
+    await visible(customer, '桌號 B1');
+    await visible(customer, '已點紀錄 (0)');
     for (const page of [admin, kitchen, pos]) {
       await button(page, '登出').click();
       await page.getByLabel('帳號').waitFor();
