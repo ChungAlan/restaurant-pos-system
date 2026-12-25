@@ -4,6 +4,7 @@ import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/prom
 import type { Server } from 'socket.io';
 import { authenticate, requireRole, type AuthRequest } from '../middleware/auth.js';
 import { notifyStaff } from '../realtime.js';
+import { readGroups, selectedChoices } from '../modifiers.js';
 import {
   cents, lockTable, maxAmountCents, OrderError, tableRoom, transaction, unpaidStatuses, validMoney, withItems,
   type OrderRow, type OrderStatus, type TableRow,
@@ -13,7 +14,8 @@ interface OrderItemInput {
   menuItemId: number;
   quantity: number;
   expectedUnitPrice: number;
-  options?: Record<string, string>;
+  choiceIds?: string[];
+  note?: string;
 }
 
 interface OrderInput {
@@ -57,9 +59,11 @@ function validateOrder(input: OrderInput) {
         !validMoney(item.expectedUnitPrice)) {
       throw new OrderError(400, '請確認品項、數量及單價');
     }
-    if (item.options !== undefined && (!item.options || typeof item.options !== 'object' ||
-        Array.isArray(item.options) || Object.values(item.options).some((v) => typeof v !== 'string'))) {
-      throw new OrderError(400, '餐點選項格式錯誤');
+    const ids = item.choiceIds;
+    if ('options' in item || (ids !== undefined && (!Array.isArray(ids) || ids.length > 288 ||
+        new Set(ids).size !== ids.length || ids.some(id => typeof id !== 'string' || !id || id.length > 64))) ||
+        (item.note !== undefined && (typeof item.note !== 'string' || item.note.length > 255))) {
+      throw new OrderError(400, '餐點選項格式錯誤、重複或單品備註超過 255 字');
     }
     const quantity = (quantities.get(item.menuItemId) ?? 0) + item.quantity;
     if (quantity > 2_147_483_647) {
@@ -69,7 +73,9 @@ function validateOrder(input: OrderInput) {
   }
 
   const details = items.map((item) => [
-    item.menuItemId, item.quantity, item.expectedUnitPrice, Object.entries(item.options ?? {}).sort(),
+    item.menuItemId, item.quantity, item.expectedUnitPrice, [...(item.choiceIds ?? [])].sort(),
+    // 沒有單品備註的舊訂單仍可用原本的識別碼重試。
+    ...(item.note?.trim() ? [item.note.trim()] : []),
   ]);
   const hash = createHash('sha256').update(JSON.stringify([note?.trim() || '', details])).digest('hex');
   return { quantities, hash };
@@ -124,21 +130,24 @@ async function createOrder(input: OrderInput) {
        WHERE id IN (?) ORDER BY id FOR UPDATE`, [ids]
     );
     const menu = new Map(menuRows.map((row) => [row.id, row]));
+    const catalog = await readGroups(connection, ids, 'order');
     let total = 0;
     const lines = items.map((item) => {
       const row = menu.get(item.menuItemId);
       if (!row || row.is_available !== 1) {
         throw new OrderError(409, '餐點已停售，請重新確認購物車');
       }
-      if (cents(row.price) !== cents(item.expectedUnitPrice)) {
+      const choices = selectedChoices(catalog, row.id, item.choiceIds ?? []);
+      const unit = choices.reduce((amount, choice) => amount + cents(choice.price), cents(row.price));
+      if (unit !== cents(item.expectedUnitPrice)) {
         throw new OrderError(409, `「${row.name}」已調價，請重新確認購物車`);
       }
-      total += cents(row.price) * item.quantity;
+      total += unit * item.quantity;
       if (total + balance > maxAmountCents) {
         throw new OrderError(400, '整桌應付金額超過上限');
       }
-      return [row.id, row.name, row.price, item.quantity, row.stock !== null,
-        item.options ? JSON.stringify(item.options) : null];
+      return [row.id, row.name, row.price, unit / 100, item.quantity, row.stock !== null,
+        choices.length ? JSON.stringify(choices) : null, item.note?.trim() || null];
     });
 
     for (const row of menuRows) {
@@ -159,8 +168,8 @@ async function createOrder(input: OrderInput) {
         total / 100, note?.trim() || null]
     );
     await connection.query(
-      `INSERT INTO order_items (order_id, menu_item_id, item_name_snapshot, unit_price_snapshot,
-        quantity, stock_deducted, options_json) VALUES ?`,
+      `INSERT INTO order_items (order_id, menu_item_id, item_name_snapshot, base_price_snapshot,
+        unit_price_snapshot, quantity, stock_deducted, options_json, item_note) VALUES ?`,
       [lines.map((line) => [insert.insertId, ...line])]
     );
     await connection.query("UPDATE dining_tables SET status = 'OCCUPIED' WHERE id = ?", [table.id]);

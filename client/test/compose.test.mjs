@@ -79,7 +79,7 @@ test('Docker Compose 的 Nginx、API 與 MySQL', { timeout: 900_000 }, async t =
   const manifest = JSON.parse(compose('exec', '-T', 'web', 'cat', '/usr/share/nginx/html/.vite/manifest.json'));
   await testRoles(t, url, manifest);
 
-  await t.test('MySQL 停止時回應 503，重建後仍保留登入、菜單與已結帳的兩筆訂單', async () => {
+  await t.test('MySQL 停止時回應 503，重建後仍保留登入、客製菜單、照片和三筆已結帳訂單', async () => {
     const token = await login(url, 'boss');
     compose('stop', '--timeout', '5', 'mysql');
     const health = await fetch(url + '/api/health', { signal: AbortSignal.timeout(15_000) });
@@ -90,12 +90,17 @@ test('Docker Compose 的 Nginx、API 與 MySQL', { timeout: 900_000 }, async t =
       headers: { Authorization: 'Bearer ' + token },
     });
     assert.equal(report.status, 200);
-    const { kpi, reconciliation } = await report.json();
-    assert.equal(kpi.paidOrderCount, 2);
-    assert.equal(kpi.totalRevenue, 350);
+    const { kpi, modifierRevenue, reconciliation } = await report.json();
+    assert.equal(kpi.paidOrderCount, 3);
+    assert.equal(kpi.totalRevenue, 578);
+    assert.equal(modifierRevenue, 48);
     assert.equal(reconciliation.mismatchCount, 0);
     const { items } = await (await fetch(restarted + '/api/menu')).json();
     assert.equal(items.filter(item => item.name === '測試紅茶').length, 1);
     assert.equal(items.find(item => item.id === 1).stock, 19);
+    const tea = items.find(item => item.name === '限定奶茶');
+    assert.equal(tea.stock, 0);
+    assert.equal(tea.groupIds.length, 2);
+    assert.equal((await fetch(restarted + tea.image_url)).headers.get('content-type'), 'image/webp');
   });
 });

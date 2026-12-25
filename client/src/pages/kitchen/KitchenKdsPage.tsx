@@ -1,3 +1,4 @@
+import OrderLines from '../../components/OrderLines';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
@@ -181,19 +182,7 @@ export default function KitchenKdsPage() {
         </div>
 
         {/* 餐點明細（大字體方便內場遠距離閱讀） */}
-        <ul className="space-y-2">
-          {order.items.map((item, idx) => (
-            <li
-              key={item.id ?? idx}
-              className="flex items-center justify-between text-base text-slate-100"
-            >
-              <span className="font-semibold">{item.item_name_snapshot}</span>
-              <span className="px-2.5 py-0.5 rounded-md bg-slate-700 text-amber-300 font-bold">
-                × {item.quantity}
-              </span>
-            </li>
-          ))}
-        </ul>
+        <OrderLines items={order.items} kitchen />
 
         {/* 顧客備註 */}
         {order.note && (

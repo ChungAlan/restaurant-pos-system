@@ -1,3 +1,5 @@
+import type { RowDataPacket } from 'mysql2';
+import { readMenu } from './menu.js';
 import http from 'http';
 import express, { type ErrorRequestHandler } from 'express';
 import { OrderError } from './orders.js';
@@ -32,6 +34,8 @@ app.use((req, res, next) => {
   }
   next();
 });
+// 後台先驗證身分，再解析含照片的較大請求。
+app.use('/api', createAdminRouter(io));
 app.use(express.json());
 
 app.get('/api/health', async (_req, res) => {
@@ -45,32 +49,39 @@ app.get('/api/health', async (_req, res) => {
 });
 
 app.get('/api/menu', async (_req, res) => {
-  try {
-    const [categories] = await pool.query(
-      'SELECT id, name, sort_order FROM categories ORDER BY sort_order ASC'
-    );
-    const [items] = await pool.query(
-      'SELECT id, category_id, name, description, price, image_url, stock, is_available FROM menu_items WHERE is_available = 1 ORDER BY id ASC'
-    );
-    res.json({ categories, items });
-  } catch (error) {
-    console.error('Failed to fetch menu:', error);
-    res.status(500).json({ message: '無法取得菜單資料' });
+  res.json(await readMenu());
+});
+
+app.get('/api/menu/photos/:key', async (req, res) => {
+  const [photos] = await pool.query<RowDataPacket[]>(
+    'SELECT content FROM menu_photos WHERE photo_key = ?', [req.params.key]
+  );
+  if (!photos[0]) {
+    throw new OrderError(404, '找不到照片');
   }
+  res.set('Cache-Control', 'public, max-age=86400, immutable')
+    .set('X-Content-Type-Options', 'nosniff').type('image/webp').send(photos[0].content);
 });
 
 app.use('/api', createOrderRouter(io));
 app.use('/api', createPosRouter(io));
 app.use('/api', createAuthRouter(io));
-app.use('/api', createAdminRouter(io));
 
 const handleError: ErrorRequestHandler = (error, _req, res, _next) => {
   if (error instanceof OrderError) {
     res.status(error.status).json({ message: error.message });
     return;
   }
+  if (error.type === 'entity.too.large') {
+    res.status(413).json({ message: '送出資料過大，照片請限制在 5 MB 以內' });
+    return;
+  }
   if (error.type === 'entity.parse.failed') {
     res.status(400).json({ message: '無效的 JSON 資料' });
+    return;
+  }
+  if (error.code === 'ER_DUP_ENTRY') {
+    res.status(409).json({ message: '資料重複，請確認名稱或重新整理' });
     return;
   }
   if (error.code === 'ER_LOCK_DEADLOCK' || error.code === 'ER_LOCK_WAIT_TIMEOUT') {

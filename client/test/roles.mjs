@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { scanTable } from './scan.mjs';
+import { setupMenu, orderCustomTea, finishTea } from './menu.mjs';
 
 const button = (page, name) => page.getByRole('button', { name });
 const visible = (page, text) => page.getByText(text, { exact: true }).waitFor();
@@ -157,7 +158,7 @@ async function exerciseRoles(t, browser, baseURL, manifest, credentials) {
     }
     await admin.locator('.recharts-area-curve').waitFor();
     await admin.locator('.recharts-bar-rectangle').first().waitFor({ state: 'attached' });
-    assert.deepEqual([...requests.get(admin)], ['StaffGate', 'AdminDashboardPage', 'SalesChart']);
+    assert.deepEqual([...requests.get(admin)], ['StaffGate', 'AdminDashboardPage', 'MenuManager', 'SalesChart']);
     await button(admin, '近 90 天').click();
     await admin.getByText('查看每日明細').click();
     const rows = admin.getByRole('table', { name: '每日明細' }).locator('tbody tr');
@@ -217,6 +218,20 @@ async function exerciseRoles(t, browser, baseURL, manifest, credentials) {
     await demo.getByRole('link', { name: '前往老闆報表' }).click();
     await visible(demo, '老闆管理後台登入');
     assert.ok(!requests.get(demo).has('AdminDashboardPage'));
+  });
+  await t.test('老闆維護菜單，手機自訂兩種規格，調價核對、出餐、收款與對帳', async () => {
+    const admin = await open('/admin');
+    await login(admin, 'boss');
+    await setupMenu(admin);
+    const pos = await open('/pos');
+    await login(pos, 'cashier');
+    await button(pos, /A1/).click();
+    const customer = await open(await scanTable(pos, 'A1'), true);
+    const kitchen = await open('/kitchen');
+    await login(kitchen, 'chef');
+    await visible(kitchen, '即時連線中');
+    await orderCustomTea(customer, admin);
+    await finishTea({ admin, customer, kitchen, pos });
   });
   assert.deepEqual(errors, []);
 }

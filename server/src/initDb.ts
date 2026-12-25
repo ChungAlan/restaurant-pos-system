@@ -31,10 +31,10 @@ async function seedEmptyDatabase() {
 }
 
 // CREATE TABLE IF NOT EXISTS 不會替舊資料卷補欄位。每次只執行尚未完成的新增操作。
-async function migrateOrders() {
+async function migrateSchema() {
   const [columns] = await connection.query<RowDataPacket[]>(
     `SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS
-     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('orders', 'order_items')`
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('orders', 'order_items', 'menu_items')`
   );
   const [indexes] = await connection.query<RowDataPacket[]>(
     `SELECT TABLE_NAME, INDEX_NAME FROM information_schema.STATISTICS
@@ -45,6 +45,12 @@ async function migrateOrders() {
     ...indexes.map((row) => `${row.TABLE_NAME}.${row.INDEX_NAME}`),
   ]);
 
+  if (!present.has('menu_items.tags')) {
+    await connection.query('ALTER TABLE menu_items ADD COLUMN tags JSON NULL');
+  }
+  if (!present.has('menu_items.revision')) {
+    await connection.query('ALTER TABLE menu_items ADD COLUMN revision INT UNSIGNED NOT NULL DEFAULT 1');
+  }
   if (!present.has('payments.uq_payment_order')) {
     const [duplicates] = await connection.query<RowDataPacket[]>(
       'SELECT order_id FROM payments GROUP BY order_id HAVING COUNT(*) > 1 LIMIT 1'
@@ -53,6 +59,12 @@ async function migrateOrders() {
       throw new Error('發現同一張訂單有多筆付款，請先核對帳務。程式不會刪除既有紀錄。');
     }
     await connection.query('ALTER TABLE payments ADD UNIQUE KEY uq_payment_order (order_id)');
+  }
+  if (!present.has('order_items.base_price_snapshot')) {
+    await connection.query('ALTER TABLE order_items ADD COLUMN base_price_snapshot DECIMAL(10, 2) NULL');
+  }
+  if (!present.has('order_items.item_note')) {
+    await connection.query('ALTER TABLE order_items ADD COLUMN item_note VARCHAR(255) NULL');
   }
   if (!present.has('order_items.stock_deducted')) {
     await connection.query('ALTER TABLE order_items ADD COLUMN stock_deducted BOOLEAN NULL');
@@ -92,7 +104,7 @@ async function migrateDemoAccess() {
 
 try {
   await runSql('init.sql');
-  await migrateOrders();
+  await migrateSchema();
   await migrateDemoAccess();
   if (process.argv.includes('--bootstrap')) {
     // 容器啟動時只在空資料庫建立展示資料，重啟不補回曾移除的帳號或餐點。

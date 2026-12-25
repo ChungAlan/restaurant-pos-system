@@ -1,3 +1,4 @@
+import OrderLines from '../../components/OrderLines';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
@@ -228,6 +229,15 @@ export default function PosCashierPage() {
           amountPaid: paymentMethod === 'CASH' ? parsedCash : unpaidTotal,
         }
       );
+      // 結帳回應已確認整桌結清。與收據一起更新，避免等待桌況同步時仍顯示舊帳或舊 QR。
+      setTables(current => current.map(table => {
+        if (table.id !== selectedTable.id || table.session_token !== selectedTable.session_token) {
+          return table;
+        }
+        return {
+          ...table, status: 'NEEDS_CLEANING', orders: [], unpaid_total: 0, order_count: 0, ready_order_count: 0,
+        };
+      }));
       setLastReceipt({ ...res.data.receipt, session: selectedTable.session_token });
       showToast(res.data.message);
     } catch (err) {
@@ -427,6 +437,9 @@ export default function PosCashierPage() {
                       <CheckCircle2 className="w-5 h-5" />
                       <span>結帳完成收據（合併 {lastReceipt.orderCount} 筆訂單）</span>
                     </div>
+                    <div className="border-y border-emerald-200 py-3">
+                      <OrderLines items={lastReceipt.items} />
+                    </div>
                     <div className="text-sm text-emerald-900 space-y-1">
                       <div className="flex justify-between">
                         <span>收銀員</span>
@@ -521,21 +534,7 @@ export default function PosCashierPage() {
                               </div>
                             </div>
 
-                            <ul className="space-y-1 text-sm">
-                              {order.items.map((item, idx) => (
-                                <li
-                                  key={item.id ?? idx}
-                                  className="flex justify-between text-slate-700"
-                                >
-                                  <span>
-                                    {item.item_name_snapshot} × {item.quantity}
-                                  </span>
-                                  <span className="font-medium">
-                                    NT$ {Math.round(Number(item.unit_price_snapshot) * 100) * item.quantity / 100}
-                                  </span>
-                                </li>
-                              ))}
-                            </ul>
+                            <OrderLines items={order.items} />
 
                             {order.note && (
                               <p className="text-xs text-amber-700 bg-amber-50 px-2 py-1 rounded">

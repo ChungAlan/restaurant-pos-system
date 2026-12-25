@@ -52,6 +52,7 @@ test('首頁、登入、角色頁面和報表圖形分開載入', () => {
     '外場': ['StaffGate', 'PosCashierPage'],
     '三端展示外框': ['StaffGate', 'LiveSplitDemoPage'],
     '後台（無交易）': ['StaffGate', 'AdminDashboardPage'],
+    '菜單管理': ['StaffGate', 'AdminDashboardPage', 'MenuManager'],
     '後台（含圖表）': ['StaffGate', 'AdminDashboardPage', 'SalesChart'],
   };
   for (const [label, entries] of Object.entries(routes)) {

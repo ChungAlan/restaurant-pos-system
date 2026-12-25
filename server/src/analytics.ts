@@ -20,6 +20,7 @@ interface Sale extends RowDataPacket {
   change_given: string;
   order_amount: string;
   items_amount: string;
+  base_amount: string;
   quantity: string;
 }
 
@@ -59,6 +60,7 @@ async function readSales(connection: PoolConnection, days: number) {
             p.cashier_id, u.username, u.display_name, p.method, p.amount_due, p.amount_paid,
             p.change_given, o.total_amount AS order_amount,
             COALESCE(SUM(i.unit_price_snapshot * i.quantity), 0) AS items_amount,
+            COALESCE(SUM(COALESCE(i.base_price_snapshot, i.unit_price_snapshot) * i.quantity), 0) AS base_amount,
             COALESCE(SUM(i.quantity), 0) AS quantity
      FROM payments p
      JOIN orders o ON o.id = p.order_id
@@ -132,6 +134,7 @@ export function getAnalytics(days: number) {
       id: number | null; username: string | null; displayName: string | null; orderCount: number; amount: number;
     }>();
     let revenue = 0;
+    let modifierRevenue = 0;
     let totalItemsSold = 0;
     let mismatchCount = 0;
     let itemDifference = 0;
@@ -145,6 +148,7 @@ export function getAnalytics(days: number) {
       }
       itemDifference += difference;
       revenue += amount;
+      modifierRevenue += cents(row.items_amount) - cents(row.base_amount);
       totalItemsSold += Number(row.quantity);
 
       const elapsed = row.paid_seconds - range.start;
@@ -166,6 +170,7 @@ export function getAnalytics(days: number) {
 
     return {
       days, snapshot,
+      modifierRevenue: modifierRevenue / 100,
       period: { startDate: range.dates[0], endDate: range.dates.at(-1), asOf: range.asOf, timeZone: 'Asia/Taipei' },
       kpi: {
         totalRevenue: revenue / 100,
@@ -198,7 +203,7 @@ export async function revenueCsv(days: number, requestedSnapshot: unknown) {
     throw new OrderError(409, '報表資料已變更，請重新整理後再匯出');
   }
   const lines = [
-    '結帳時間,訂單編號,桌號,收銀帳號,收銀人員,付款方式,應付金額,實收金額,找零金額,餐點小計,應付與餐點差額,訂單金額',
+    '結帳時間,訂單編號,桌號,收銀帳號,收銀人員,付款方式,應付金額,實收金額,找零金額,餐點小計,應付與餐點差額,訂單金額,餐點原價小計,客製加價小計',
   ];
   for (const row of rows) {
     lines.push([
@@ -206,6 +211,7 @@ export async function revenueCsv(days: number, requestedSnapshot: unknown) {
       csvText(row.username ?? ''), csvText(row.display_name ?? '未記錄'), row.method,
       row.amount_due, row.amount_paid, row.change_given, row.items_amount,
       ((cents(row.amount_due) - cents(row.items_amount)) / 100).toFixed(2), row.order_amount,
+      row.base_amount, ((cents(row.items_amount) - cents(row.base_amount)) / 100).toFixed(2),
     ].join(','));
   }
   return {

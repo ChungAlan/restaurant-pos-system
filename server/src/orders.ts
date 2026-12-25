@@ -85,7 +85,8 @@ export async function withItems(connection: PoolConnection, orders: OrderRow[]) 
   const byOrder = new Map<number, RowDataPacket[]>();
   if (orders.length > 0) {
     const [items] = await connection.query<RowDataPacket[]>(
-      `SELECT id, order_id, item_name_snapshot, unit_price_snapshot, quantity, options_json, status
+      `SELECT id, order_id, item_name_snapshot, base_price_snapshot, unit_price_snapshot, quantity,
+              options_json, item_note, status
        FROM order_items WHERE order_id IN (?) ORDER BY id`, [orders.map((order) => order.id)]
     );
     for (const item of items) {

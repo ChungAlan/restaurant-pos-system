@@ -4,8 +4,33 @@ export interface Category {
   sort_order: number;
 }
 
+export interface MenuChoice {
+  id: string;
+  name: string;
+  price: number;
+  available: boolean;
+}
+
+export interface ModifierGroup {
+  id: number;
+  name: string;
+  min: number;
+  max: number;
+  revision: number;
+  choices: MenuChoice[];
+}
+
+export interface MenuData {
+  categories: Category[];
+  items: MenuItem[];
+  groups: ModifierGroup[];
+}
+
 export interface MenuItem {
   id: number;
+  revision: number;
+  tags: string[];
+  groupIds: number[];
   category_id: number;
   name: string;
   description: string | null;
@@ -15,14 +40,27 @@ export interface MenuItem {
   is_available: number;
 }
 
+export interface SelectedChoice {
+  groupId: number;
+  groupName: string;
+  id: string;
+  name: string;
+  price: number;
+}
+
 export interface CartItem {
   menuItem: MenuItem;
   quantity: number;
+  choices: SelectedChoice[];
+  note: string;
 }
 
 export interface OrderItemRecord {
   id?: number;
   item_name_snapshot: string;
+  base_price_snapshot: string | number | null;
+  options_json: SelectedChoice[] | Record<string, string> | null;
+  item_note: string | null;
   unit_price_snapshot: string | number;
   quantity: number;
   status: string;
@@ -55,6 +93,7 @@ export interface PosTable {
 }
 
 export interface CheckoutReceipt {
+  items: OrderItemRecord[];
   tableCode: string;
   cashier: { id: number; username: string; displayName: string };
   orderCount: number;

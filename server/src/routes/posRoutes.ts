@@ -116,6 +116,7 @@ export function createPosRouter(io: Server) {
       );
       await connection.query("UPDATE dining_tables SET status = 'NEEDS_CLEANING' WHERE id = ?", [table.id]);
       const receipt = {
+        items: (await withItems(connection, orders)).flatMap(order => order.items),
         tableCode: table.table_code,
         cashier: { id: cashier.id, username: cashier.username, displayName: cashier.displayName },
         orderCount: orders.length,

@@ -4,7 +4,7 @@
 
 ## 技術棧
 - **Frontend**: React, TypeScript, Vite, Tailwind CSS, Recharts, Socket.IO Client
-- **Backend**: Node.js, Express, TypeScript, Socket.IO
+- **Backend**: Node.js, Express, TypeScript, Socket.IO, Sharp
 - **Database & Infra**: MySQL 8.0, Nginx, Docker Compose
 
 ## 用 Docker Compose 啟動完整系統
@@ -85,7 +85,7 @@ node scripts/preview.mjs down
 
 ### 首次公開驗收
 
-在**尚無訂單的獨立展示站**可手動執行 `npm --prefix client run test:preview`。請先安裝前端套件及 Playwright 瀏覽器。此操作會新增測試紅茶、兩筆合計 350 元的已付款訂單及一筆取消單，並驗證 HTTPS 導向、WSS、登入 Cookie、掃碼、送餐、結帳、報表、CSV 和清桌。已有訂單時測試會停止，以免重複入帳。一般 CI 只測試隔離容器，不開啟公開隧道。
+在**尚無訂單的獨立展示站**可手動執行 `npm --prefix client run test:preview`。請先安裝前端套件及 Playwright 瀏覽器。此操作會新增測試紅茶、夏日特調分類、兩個客製群組、限定奶茶、三筆合計 578 元的已付款訂單及一筆取消單，並驗證 HTTPS 導向、WSS、登入 Cookie、掃碼、送餐、結帳、報表、CSV 和清桌。已有訂單時測試會停止，以免重複入帳。一般 CI 只測試隔離容器，不開啟公開隧道。
 
 ## 本機開發
 
@@ -110,7 +110,7 @@ if (-not (Test-Path -LiteralPath server/.env)) {
 docker compose --env-file server/.env -f compose.dev.yml up -d --wait mysql
 ```
 
-這個指令沿用原本的 `restaurant-pos-system_mysql_data` 開發資料卷與 3306 連接埠。第一次使用空資料卷時，MySQL 會依序執行 [init.sql](server/sql/init.sql) 和 [seed.sql](server/sql/seed.sql)，建立 8 張資料表、3 個員工帳號、4 張餐桌、3 個分類及 6 道餐點。歷史訂單 `demo_history.sql` 不會自動匯入。
+這個指令沿用原本的 `restaurant-pos-system_mysql_data` 開發資料卷與 3306 連接埠。第一次使用空資料卷時，MySQL 會依序執行 [init.sql](server/sql/init.sql) 和 [seed.sql](server/sql/seed.sql)，建立 11 張資料表、3 個員工帳號、4 張餐桌、3 個分類、6 道餐點及 4 個客製群組。歷史訂單 `demo_history.sql` 不會自動匯入。
 
 **若已有舊資料卷**，Docker 會沿用原資料。更新程式後，先確認 `server/.env` 指向正確的資料庫，再於啟動 API 前執行一次結構更新。
 
@@ -199,6 +199,38 @@ npm --prefix client run test:bundle
 
 本專案預設供本機展示。正式環境請設定 `NODE_ENV=production`、獨立的隨機 `JWT_SECRET`（至少 32 字元），透過 HTTPS 同源代理並保留原始 Host。正式模式會啟用 Secure Cookie、拒絕舊版範例金鑰和短於 8 字元的密碼。部署前請更換示範帳號的密碼或停用這些帳號，並更換資料庫預設密碼。
 
+## 菜單管理與餐點客製化
+
+老闆登入 `/admin` 選「菜單與庫存」。[菜單編輯器](client/src/pages/admin/MenuManager.tsx)會在首次切換時載入。各項設定存檔後會通知點餐端更新菜單。
+
+1. **分類管理**可新增、改名或調整順序，數字較小者在前。刪除前須先移走包含已停售在內的所有餐點。
+2. **客製群組**可建立甜度、熟度或加料等共用規則。例如甜度的最少和最多都設為 1，顧客就必須選一種甜度。加料設成最少 0、最多 2，顧客可自由選擇最多兩種配料。每個選項可設加價和供應狀態。菜單起價包含仍可供應的最便宜必選組合。若供應中的選項不足以滿足最低選擇數，顧客暫時不能點購該餐點。
+3. **餐點管理**可編修名稱、分類、簡介、標籤、照片、價格和限量庫存，勾選群組後儲存即可套用。搜尋支援名稱、簡介和標籤，也能依分類或供應狀態篩選。停售會從顧客菜單隱藏，重新上架後恢復。不同規格共用該餐點的限量庫存，加料由供應開關控制。
+4. **手機點餐**可搜尋、篩選標籤，點餐點名稱查看詳細資料並填寫單品備註。規格和備註相同的品項會合併計量，不同內容會分行。購物車可回頭編輯每一行，送出前還能加上整筆訂單備註。已點紀錄顯示本桌未結帳小計，排除已取消訂單。
+
+新建的示範資料庫可直接試點「鮮奶冬瓜檸檬」，選微糖、少冰和珍珠，兩杯合計 **(85 + 10) × 2 = 190 元**。也可試點「經典日式唐揚雞定食」加小菜。既有資料庫升級只補結構，保留原菜單與歷史訂單。Docker Compose 重建時會自動升級，本機開發請在更新後執行 `npm --prefix server ci` 和 `npm --prefix server run db:migrate`。
+
+若要在保留原本 8080 環境的同時試用新範例，先完成上方的本機 Compose 設定，然後在 PowerShell 執行以下指令。這份展示版使用獨立資料卷，入口為 [8090 三端展示](http://127.0.0.1:8090/demo) 和 [8090 後台](http://127.0.0.1:8090/admin)。
+
+```powershell
+$previousPort = $env:POS_HTTP_PORT
+try {
+  $env:POS_HTTP_PORT = '8090'
+  docker compose --project-name restaurant-pos-menu up -d --build --wait
+} finally {
+  $env:POS_HTTP_PORT = $previousPort
+}
+```
+
+展示結束可使用 `docker compose --project-name restaurant-pos-menu stop` 停止該組服務，使用 `docker compose --project-name restaurant-pos-menu start` 重新啟動。
+
+### 資料保存與計價
+
+- `/api/admin/categories`、`/api/admin/groups` 與 `/api/admin/menu` 限老闆操作。`GET /api/menu` 只回傳上架餐點與套用的群組。單一餐點最多綁定 12 個群組，每個群組最多 24 個選項。共用群組修改時會檢查版本，使用中的群組需先從所有餐點解除套用才能刪除。
+- 照片接受 5 MB、2500 萬像素以內的 JPG、PNG、WebP 靜態圖片。伺服器使用 Sharp 解碼、校正方向、移除中繼資料、縮至長邊最多 960 px 並轉成 WebP。影像存在 MySQL `menu_photos`，菜單僅傳送網址，更新照片會更換網址。
+- `POST /api/orders` 的每個 `items[]` 送出 `menuItemId`、`quantity`、`choiceIds`、單品 `note` 及含加價的 `expectedUnitPrice`。後端鎖定餐點和適用群組，依資料庫重新計算每份單價。選項重複、跨餐點、已停售、未達選擇數或價格不符時，整筆交易回滾。重試同一筆送單時，互換選項順序不會重複扣庫存，修改單品備註則視為不同內容。
+- `order_items` 保存原價、含加價單價、當時的群組與選項名稱、每項加價及單品備註。內場、外場、收據和顧客紀錄都讀取同一份快照。之後調價不會改動已點餐點。
+
 ## 點餐與結帳規則
 
 本專案採用餐後整桌付款。每次加點都建立一張新訂單，同一桌次可以合併結帳。
@@ -228,6 +260,7 @@ npm --prefix client run test:bundle
 | 指標 | 計算方式 |
 | --- | --- |
 | 區間總營收 | 只計入有付款紀錄的 `PAID` 訂單，每筆加總一次 `payments.amount_due`。現金找零不會增加營收。 |
+| 客製加價 | 已含在總營收。按每份含加價單價減原價，乘上數量後彙總。舊訂單缺少原價快照時視為無加價。CSV 最後兩欄列出餐點原價小計與客製加價小計。 |
 | 已結帳訂單數、平均每筆訂單金額 | 合併付款仍按訂單逐筆計算。零元單列入筆數，平均金額用總營收除以筆數並四捨五入至分。 |
 | 累計售出餐點、熱銷排行 | 排除取消明細，依品項 ID 統計份數和當時單價乘以數量的金額。前八名依份數、銷售金額及品項 ID 排序。 |
 | 結帳時段分布 | 同一區間按結帳小時分為 24 組，圖上顯示筆數，明細另列營收。 |
@@ -274,6 +307,8 @@ npm --prefix server test
 [訂單整合測試](server/test/orders.test.mjs)與[報表整合測試](server/test/analytics.test.mjs)各自建立獨立的 `mysql:8.0` 暫存容器，以隨機本機連接埠啟動 API 和 Socket.IO，結束後移除容器。測試涵蓋重複送單、搶最後一份、整單回滾、取消與接單競爭、調整庫存、合併收款、加點與結帳競爭、清桌和斷線重連。測試資料不會寫入開發資料庫。
 
 報表測試將 MySQL 時區設為 UTC，以固定時間驗證台灣午夜、閏日與跨年邊界，並逐筆比對營收、圖表、收銀明細、歷史示範資料及 CSV 內容。
+
+[菜單整合測試](server/test/menu.test.mjs)可單獨執行 `npm --prefix server run test:menu`。[客製點餐瀏覽器測試](client/test/menu.mjs)涵蓋老闆建立分類、上傳照片、綁定群組，顧客編輯兩種規格及重新核對調價，直到廚房出餐、外場結帳與老闆下載 CSV。三杯原價共 180 元，加價 48 元，收 300 元找 72 元。測試還會中斷第一次送單回應，確認重整後重送只成立一筆，並延遲收銀端桌況更新，確認顯示收據時舊帳單及點餐碼已消失。
 
 權限測試涵蓋各角色的允許與拒絕情境、跨桌訂閱、登出、過期、停用、換班、收銀員歸屬及報表匯出。
 

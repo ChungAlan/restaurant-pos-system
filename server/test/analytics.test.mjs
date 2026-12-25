@@ -146,9 +146,9 @@ test('跨日結帳、多明細、找零、取消和未付單，KPI、圖表、�
   const contents = await csv(7, data.snapshot);
   const lines = contents.split('\r\n');
   assert.equal(lines.length, 4);
-  assert.equal(lines[1], '2024-02-29 23:59:59,line,A1,cashier,小美收銀,LINE_PAY,10.00,10.00,0.00,10.00,0.00,10.00');
-  assert.equal(lines[2], '2024-02-29 23:59:59,card,A1,,未記錄,CARD,10.00,10.00,0.00,10.00,0.00,10.00');
-  assert.equal(lines[3], '2024-02-24 00:00:00,cash,A1,cashier,小美收銀,CASH,30.05,50.00,19.95,30.05,0.00,30.05');
+  assert.equal(lines[1], '2024-02-29 23:59:59,line,A1,cashier,小美收銀,LINE_PAY,10.00,10.00,0.00,10.00,0.00,10.00,10.00,0.00');
+  assert.equal(lines[2], '2024-02-29 23:59:59,card,A1,,未記錄,CARD,10.00,10.00,0.00,10.00,0.00,10.00,10.00,0.00');
+  assert.equal(lines[3], '2024-02-24 00:00:00,cash,A1,cashier,小美收銀,CASH,30.05,50.00,19.95,30.05,0.00,30.05,30.05,0.00');
 });
 
 test('零元訂單、平均值半分進位、佔比加總、同秒新單與帳務差額', async () => {

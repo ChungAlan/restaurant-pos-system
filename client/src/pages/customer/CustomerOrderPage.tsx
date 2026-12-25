@@ -4,8 +4,6 @@ import axios from 'axios';
 import dayjs from 'dayjs';
 import {
   ShoppingBag,
-  Plus,
-  Minus,
   ClipboardList,
   UtensilsCrossed,
   X,
@@ -14,7 +12,12 @@ import {
 } from 'lucide-react';
 import { createSocket } from '../../lib/socket';
 import { useLatestRequest } from '../../lib/useLatestRequest';
-import type { CartItem, Category, MenuItem, OrderRecord, TableStatus } from '../../types';
+import type { CartItem, MenuData, OrderRecord, TableStatus } from '../../types';
+import OrderLines from '../../components/OrderLines';
+import DishList from './DishList';
+import DishDialog from './DishDialog';
+import CartLines from './CartLines';
+import { cents, itemGroups, needsReview, putLine, unitCents } from './cart';
 
 const ORDER_STATUS_LABEL: Record<string, { text: string; color: string }> = {
   PENDING: { text: '等待接單', color: 'bg-amber-100 text-amber-800' },
@@ -37,7 +40,12 @@ function newRequestId() {
 
 function loadAttempt(key: string): Attempt | null {
   try {
-    return JSON.parse(sessionStorage.getItem(key) ?? 'null');
+    const attempt: Attempt | null = JSON.parse(sessionStorage.getItem(key) ?? 'null');
+    if (attempt) {
+      // 同一桌次升級前送出的普通餐點仍可沿用原識別碼重試。
+      attempt.cart = attempt.cart.map(line => ({ ...line, choices: line.choices ?? [], note: line.note ?? '' }));
+    }
+    return attempt;
   } catch {
     return null;
   }
@@ -68,10 +76,8 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
   const socket = useMemo(() => createSocket({ tableCode, sessionToken: token }), [tableCode, token]);
   const storageKey = `pending-order:${tableCode}:${token}`;
   const [pending, setPending] = useState(() => loadAttempt(storageKey));
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
-  const [selectedCategoryId, setSelectedCategoryId] = useState<number | 'ALL'>('ALL');
-
+  const [menu, setMenu] = useState<MenuData>({ categories: [], items: [], groups: [] });
+  const [detail, setDetail] = useState<{ id: number; line?: CartItem } | null>(null);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [cart, setCart] = useState<CartItem[]>(pending?.cart ?? []);
   const [note, setNote] = useState(pending?.note ?? '');
@@ -113,10 +119,10 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
   const refreshMenu = useCallback(async () => {
     const signal = beginMenuRequest();
     try {
-      const { data } = await axios.get<{ categories: Category[]; items: MenuItem[] }>('/api/menu', { signal });
+      const { data } = await axios.get<MenuData>('/api/menu', { signal });
       if (!signal.aborted) {
-        setCategories(data.categories);
-        setMenuItems(data.items);
+        setMenu(data);
+        setDetail(current => current && data.items.some(item => item.id === current.id) ? current : null);
       }
     } catch {
       if (!signal.aborted) {
@@ -216,54 +222,55 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
     };
   }, [socket, tableCode, token, refreshMenu, refreshSession, showToast, storageKey, beginSessionRequest]);
 
-  const filteredItems = useMemo(() => {
-    if (selectedCategoryId === 'ALL') {
-      return menuItems;
-    }
-    return menuItems.filter((item) => item.category_id === selectedCategoryId);
-  }, [menuItems, selectedCategoryId]);
-
-  const getCartQty = (menuItemId: number) =>
-    cart.find((c) => c.menuItem.id === menuItemId)?.quantity || 0;
-
-  const currentItems = new Map(menuItems.map((item) => [item.id, item]));
-  const unavailable = cart.find(({ menuItem, quantity }) => {
+  const quantities = new Map<number, number>();
+  for (const line of cart) {
+    const id = line.menuItem.id;
+    quantities.set(id, (quantities.get(id) ?? 0) + line.quantity);
+  }
+  const currentItems = new Map(menu.items.map(item => [item.id, item]));
+  const unavailable = cart.find(({ menuItem }) => {
     const current = currentItems.get(menuItem.id);
-    return !current || (current.stock !== null && current.stock < quantity);
+    return !current || (current.stock !== null && current.stock < quantities.get(menuItem.id)!);
   });
-  const priceChanged = cart.some(({ menuItem }) => {
-    const current = currentItems.get(menuItem.id);
-    return current && Number(current.price) !== Number(menuItem.price);
-  });
+  const changed = new Set(cart.filter(line => {
+    const item = currentItems.get(line.menuItem.id);
+    return item && needsReview(line, item, menu.groups);
+  }));
+  const locked = submitting || !!pending || closed;
+  const selected = detail && currentItems.get(detail.id);
+  const remaining = selected && selected.stock !== null
+    ? Math.max(0, selected.stock - (quantities.get(selected.id) ?? 0) + (detail?.line?.quantity ?? 0))
+    : null;
+  const totalCount = cart.reduce((sum, line) => sum + line.quantity, 0);
+  const totalPrice = cart.reduce((sum, line) => sum + unitCents(line) * line.quantity, 0) / 100;
+  const balance = orders.filter(o => o.status !== 'PAID' && o.status !== 'CANCELLED')
+    .reduce((sum, order) => sum + cents(order.total_amount), 0) / 100;
+  const invalid = !!unavailable || changed.size > 0;
 
-  const updateCart = (menuItem: MenuItem, delta: number) => {
-    if (closed || submitting || pending) {
+  function saveLine(line: CartItem) {
+    if (locked) {
       return;
     }
-    const item = currentItems.get(menuItem.id);
-    if (delta > 0 && (!item || (item.stock !== null && getCartQty(item.id) + delta > item.stock))) {
-      showToast(`「${menuItem.name}」庫存不足`);
+    setCart(prev => putLine(prev, line, detail?.line));
+    setDetail(null);
+  }
+
+  function changeQuantity(line: CartItem, quantity: number) {
+    if (locked) {
       return;
     }
-    setCart((prev) => {
-      const target = prev.find((c) => c.menuItem.id === menuItem.id);
-      const quantity = (target?.quantity ?? 0) + delta;
-      if (quantity <= 0) {
-        return prev.filter((c) => c.menuItem.id !== menuItem.id);
+    if (quantity <= 0) {
+      setCart(cart.filter(c => c !== line));
+      if (cart.length === 1) {
+        setIsCartOpen(false);
       }
-      if (target) {
-        return prev.map((c) => c.menuItem.id === menuItem.id ? { ...c, quantity } : c);
-      }
-      return [...prev, { menuItem, quantity }];
-    });
-  };
-
-  const totalCount = cart.reduce((sum, c) => sum + c.quantity, 0);
-  const totalPrice = cart.reduce((sum, c) =>
-    sum + Math.round(Number(c.menuItem.price) * 100) * c.quantity, 0) / 100;
+    } else {
+      setCart(cart.map(c => c === line ? { ...c, quantity } : c));
+    }
+  }
 
   const handleSubmitOrder = async () => {
-    if (!cart.length || sending.current || closed || (!pending && (unavailable || priceChanged))) {
+    if (!cart.length || sending.current || closed || (!pending && invalid)) {
       return;
     }
     sending.current = true;
@@ -279,7 +286,9 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
         items: attempt.cart.map((c) => ({
           menuItemId: c.menuItem.id,
           quantity: c.quantity,
-          expectedUnitPrice: Number(c.menuItem.price),
+          expectedUnitPrice: unitCents(c) / 100,
+          choiceIds: c.choices.map(choice => choice.id),
+          note: c.note,
         })),
       }, { timeout: 15000 });
 
@@ -293,7 +302,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
       showToast(data.message);
     } catch (err) {
       const response = axios.isAxiosError(err) ? err.response : undefined;
-      if (response && [400, 403, 404, 409].includes(response.status)) {
+      if (response && [400, 403, 404, 409, 413].includes(response.status)) {
         saveAttempt(storageKey, null);
         setPending(null);
         showToast(response.data.message || '請重新確認購物車');
@@ -386,113 +395,20 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
         </p>
       )}
 
-      {/* 分頁一：菜單 */}
       {activeTab === 'MENU' && (
-        <main className="p-4 space-y-4">
-          {/* 分類橫向列 */}
-          <div className="flex gap-2 overflow-x-auto pb-1">
-            <button
-              onClick={() => setSelectedCategoryId('ALL')}
-              className={`px-3.5 py-1.5 rounded-full text-sm font-medium shrink-0 transition ${selectedCategoryId === 'ALL'
-                  ? 'bg-orange-500 text-white'
-                  : 'bg-white text-slate-600 border border-slate-200'
-                }`}
-            >
-              全部餐點
-            </button>
-            {categories.map((cat) => (
-              <button
-                key={cat.id}
-                onClick={() => setSelectedCategoryId(cat.id)}
-                className={`px-3.5 py-1.5 rounded-full text-sm font-medium shrink-0 transition ${selectedCategoryId === cat.id
-                    ? 'bg-orange-500 text-white'
-                    : 'bg-white text-slate-600 border border-slate-200'
-                  }`}
-              >
-                {cat.name}
-              </button>
-            ))}
-          </div>
-
-          {/* 餐點列表 */}
-          <div className="space-y-3">
-            {filteredItems.map((item) => {
-              const qty = getCartQty(item.id);
-              const isSoldOut = item.stock !== null && item.stock <= 0;
-
-              return (
-                <div
-                  key={item.id}
-                  className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex justify-between gap-3"
-                >
-                  <div className="space-y-1 flex-1">
-                    <div className="flex items-center gap-2">
-                      <h2 className="font-bold text-slate-800">{item.name}</h2>
-                      {item.stock !== null && (
-                        <span
-                          className={`text-xs px-2 py-0.5 rounded-full ${isSoldOut
-                              ? 'bg-slate-200 text-slate-500'
-                              : 'bg-rose-50 text-rose-600'
-                            }`}
-                        >
-                          {isSoldOut ? '已售完' : `限量剩 ${item.stock} 份`}
-                        </span>
-                      )}
-                    </div>
-                    {item.description && (
-                      <p className="text-xs text-slate-500 leading-relaxed">
-                        {item.description}
-                      </p>
-                    )}
-                    <p className="text-base font-bold text-orange-600 pt-1">
-                      NT$ {Number(item.price)}
-                    </p>
-                  </div>
-
-                  {/* 加減按鈕 */}
-                  <div className="flex items-end">
-                    {closed || pending ? null : isSoldOut ? (
-                      <span className="text-xs font-medium text-slate-400 px-2 py-1">
-                        售罄
-                      </span>
-                    ) : qty === 0 ? (
-                      <button
-                        onClick={() => updateCart(item, 1)}
-                        className="w-8 h-8 rounded-full bg-orange-500 hover:bg-orange-600 text-white flex items-center justify-center transition"
-                        aria-label={`加入 ${item.name}`}
-                      >
-                        <Plus className="w-4 h-4" />
-                      </button>
-                    ) : (
-                      <div className="flex items-center gap-2 bg-orange-50 rounded-full p-1">
-                        <button
-                          onClick={() => updateCart(item, -1)}
-                          className="w-7 h-7 rounded-full bg-white text-orange-600 border border-orange-200 flex items-center justify-center"
-                        >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
-                        <span className="text-sm font-bold text-slate-800 min-w-4 text-center">
-                          {qty}
-                        </span>
-                        <button
-                          onClick={() => updateCart(item, 1)}
-                          className="w-7 h-7 rounded-full bg-orange-500 text-white flex items-center justify-center"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </main>
+        <DishList menu={menu} quantities={quantities} readOnly={locked}
+          open={item => setDetail({ id: item.id })}
+          add={item => saveLine({ menuItem: item, choices: [], note: '', quantity: 1 })} />
+      )}
+      {selected && !locked && (
+        <DishDialog item={selected} groups={itemGroups(selected, menu.groups)} line={detail?.line}
+          remaining={remaining} close={() => setDetail(null)} save={saveLine} />
       )}
 
       {/* 分頁二：已送出訂單 */}
       {activeTab === 'ORDERS' && (
         <main className="p-4 space-y-3">
+          {!closed && orders.length > 0 && <p className="text-right text-sm font-bold text-orange-800">本桌未結帳 NT$ {balance}</p>}
           {orders.length === 0 ? (
             <div className="bg-white rounded-2xl p-8 text-center text-slate-400 border border-slate-200">
               目前尚未送出任何訂單，快去挑選想吃的餐點吧！
@@ -520,18 +436,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
                     </span>
                   </div>
 
-                  <ul className="space-y-1.5 text-sm">
-                    {order.items.map((item, idx) => (
-                      <li key={item.id ?? idx} className="flex justify-between text-slate-700">
-                        <span>
-                          {item.item_name_snapshot} × {item.quantity}
-                        </span>
-                        <span className="font-medium">
-                          NT$ {Math.round(Number(item.unit_price_snapshot) * 100) * item.quantity / 100}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
+                  <OrderLines items={order.items} />
 
                   {order.note && (
                     <p className="text-xs bg-slate-50 text-slate-600 p-2 rounded-lg">
@@ -573,12 +478,13 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
 
       {/* 購物車確認抽屜 Modal */}
       {!closed && isCartOpen && (
-        <div className="fixed inset-0 z-40 bg-black/50 flex items-end justify-center">
+        <div role="dialog" aria-modal="true" aria-label="確認餐點" className="fixed inset-0 z-40 bg-black/50 flex items-end justify-center">
           <div className="bg-white w-full max-w-md rounded-t-3xl p-5 space-y-4 max-h-[85vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-lg font-bold text-slate-900">確認餐點 ({tableCode} 桌)</h3>
               <button
                 disabled={submitting}
+                aria-label="關閉購物車"
                 onClick={() => setIsCartOpen(false)}
                 className="p-1 text-slate-400 hover:text-slate-600"
               >
@@ -586,45 +492,14 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
               </button>
             </div>
 
-            <div className="space-y-3">
-              {cart.map(({ menuItem, quantity }) => (
-                <div key={menuItem.id} className="flex items-center justify-between">
-                  <div>
-                    <p className="font-medium text-slate-800">{menuItem.name}</p>
-                    <p className="text-xs text-slate-500">
-                      NT$ {Number(menuItem.price)} / 份
-                    </p>
-                    {!pending && currentItems.has(menuItem.id) &&
-                      Number(currentItems.get(menuItem.id)?.price) !== Number(menuItem.price) && (
-                        <p className="text-xs text-rose-700">新售價 NT$ {Number(currentItems.get(menuItem.id)?.price)}</p>
-                      )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      disabled={submitting || !!pending}
-                      onClick={() => updateCart(menuItem, -1)}
-                      className="w-7 h-7 rounded-full border border-slate-200 flex items-center justify-center text-slate-600"
-                    >
-                      <Minus className="w-3.5 h-3.5" />
-                    </button>
-                    <span className="w-5 text-center text-sm font-bold">{quantity}</span>
-                    <button
-                      disabled={submitting || !!pending}
-                      onClick={() => updateCart(menuItem, 1)}
-                      className="w-7 h-7 rounded-full bg-orange-500 text-white flex items-center justify-center"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <CartLines cart={cart} locked={locked} quantities={quantities} currentItems={currentItems}
+              changed={changed} edit={line => setDetail({ id: line.menuItem.id, line })} change={changeQuantity} />
 
             <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                餐點備註（選填，如：不要蔥、少冰、過敏食材）
+              <label htmlFor="order-note" className="block text-xs font-medium text-slate-600 mb-1">
+                整筆訂單備註（選填）
               </label>
-              <textarea
+              <textarea id="order-note" aria-label="整筆訂單備註"
                 rows={2}
                 maxLength={255}
                 disabled={submitting || !!pending}
@@ -636,10 +511,13 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
             </div>
 
             <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-              <span className="text-slate-600 font-medium">應付總計</span>
+              <span className="text-slate-600 font-medium">本次小計</span>
               <span className="text-xl font-bold text-orange-600">NT$ {totalPrice}</span>
             </div>
 
+            {!locked && balance > 0 && <p className="text-right text-xs text-slate-600">
+              本桌未結帳 NT$ {balance} · 含本次 NT$ {(cents(balance) + cents(totalPrice)) / 100}
+            </p>}
             {pending ? (
               <p role="status" className="rounded-xl p-3 bg-amber-50 text-sm text-amber-900">
                 上次送單結果尚未確認。重試會沿用同一筆訂單，不會重複扣庫存。
@@ -648,19 +526,10 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
               <p role="alert" className="text-sm text-rose-700">
                 「{unavailable.menuItem.name}」已停售或庫存不足，請減少份數或移除。
               </p>
-            ) : priceChanged && (
-              <button
-                className="w-full rounded-xl p-3 bg-amber-50 text-sm font-bold text-amber-900"
-                onClick={() => setCart(cart.map((line) => ({
-                  ...line, menuItem: currentItems.get(line.menuItem.id) ?? line.menuItem,
-                })))}
-              >
-                售價有變動，點此套用新價格後再確認
-              </button>
-            )}
+            ) : null}
             <button
               onClick={handleSubmitOrder}
-              disabled={submitting || !cart.length || (!pending && (!!unavailable || priceChanged))}
+              disabled={submitting || !cart.length || (!pending && invalid)}
               className="w-full py-3.5 rounded-xl bg-orange-500 hover:bg-orange-600 disabled:bg-slate-300 text-white font-bold text-base transition"
             >
               {submitting ? '送單中...' : pending ? '重試同一筆訂單' : '確認送出訂單'}

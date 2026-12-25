@@ -45,10 +45,39 @@ CREATE TABLE IF NOT EXISTS menu_items (
   description VARCHAR(255) NULL,
   price DECIMAL(10, 2) NOT NULL,
   image_url VARCHAR(255) NULL,
+  tags JSON NULL,
+  revision INT UNSIGNED NOT NULL DEFAULT 1,
   stock INT NULL COMMENT 'NULL 代表不限量，數值代表剩餘份數',
   is_available TINYINT(1) NOT NULL DEFAULT 1,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_menu_category FOREIGN KEY (category_id) REFERENCES categories(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 照片與菜單分開讀取，避免每次庫存異動都重傳圖片。
+CREATE TABLE IF NOT EXISTS menu_photos (
+  menu_item_id INT PRIMARY KEY,
+  photo_key CHAR(36) CHARACTER SET ascii UNIQUE NOT NULL,
+  content MEDIUMBLOB NOT NULL,
+  FOREIGN KEY (menu_item_id) REFERENCES menu_items(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 群組整組編輯，選項依畫面順序儲存，群組可套用至多道餐點。
+CREATE TABLE IF NOT EXISTS modifier_groups (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(50) NOT NULL UNIQUE,
+  min_choices TINYINT UNSIGNED NOT NULL,
+  max_choices TINYINT UNSIGNED NOT NULL,
+  choices JSON NOT NULL,
+  revision INT UNSIGNED NOT NULL DEFAULT 1
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS menu_item_groups (
+  menu_item_id INT NOT NULL,
+  group_id INT NOT NULL,
+  sort_order INT NOT NULL,
+  PRIMARY KEY (menu_item_id, group_id),
+  FOREIGN KEY (menu_item_id) REFERENCES menu_items(id) ON DELETE CASCADE,
+  FOREIGN KEY (group_id) REFERENCES modifier_groups(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- 5. 訂單主檔
@@ -76,10 +105,12 @@ CREATE TABLE IF NOT EXISTS order_items (
   order_id INT NOT NULL,
   menu_item_id INT NOT NULL,
   item_name_snapshot VARCHAR(100) NOT NULL,
+  base_price_snapshot DECIMAL(10, 2) NULL COMMENT '舊訂單為 NULL，視為無加價',
   unit_price_snapshot DECIMAL(10, 2) NOT NULL,
   quantity INT NOT NULL,
   stock_deducted BOOLEAN NULL COMMENT '下單時是否扣庫存，NULL 為舊版訂單',
-  options_json JSON NULL COMMENT '客製化規格，如 {"spicy": "微辣", "ice": "少冰"}',
+  options_json JSON NULL COMMENT '下單當時的群組、選項與加價快照',
+  item_note VARCHAR(255) NULL,
   status ENUM('PENDING', 'PREPARING', 'READY', 'SERVED', 'CANCELLED') NOT NULL DEFAULT 'PENDING',
   CONSTRAINT fk_order_items_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
   CONSTRAINT fk_order_items_menu FOREIGN KEY (menu_item_id) REFERENCES menu_items(id)
