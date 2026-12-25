@@ -26,8 +26,12 @@ export interface MenuData {
   groups: ModifierGroup[];
 }
 
+export type Station = 'HOT' | 'FRY' | 'DRINK';
+
 export interface MenuItem {
   id: number;
+  station: Station;
+  kitchen_sold_out: number;
   revision: number;
   tags: string[];
   groupIds: number[];
@@ -56,14 +60,18 @@ export interface CartItem {
 }
 
 export interface OrderItemRecord {
-  id?: number;
+  id: number;
+  menu_item_id: number;
+  station: Station;
+  started_at: string | null;
+  ready_at: string | null;
   item_name_snapshot: string;
   base_price_snapshot: string | number | null;
   options_json: SelectedChoice[] | Record<string, string> | null;
   item_note: string | null;
   unit_price_snapshot: string | number;
   quantity: number;
-  status: string;
+  status: 'PENDING' | 'PREPARING' | 'READY' | 'SERVED' | 'CANCELLED';
 }
 
 export interface OrderRecord {

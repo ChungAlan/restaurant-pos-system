@@ -49,7 +49,7 @@ export default function DishList({ menu, readOnly, quantities, open, add }: Prop
         const qty = quantities.get(item.id) ?? 0;
         const groups = itemGroups(item, menu.groups);
         const unavailable = unavailableGroup(groups);
-        const sold = item.stock === 0 || !!unavailable;
+        const sold = !!item.kitchen_sold_out || item.stock === 0 || !!unavailable;
         const full = item.stock !== null && qty >= item.stock;
         const locked = readOnly || sold || full;
         return (

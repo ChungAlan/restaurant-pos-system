@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import sharp from 'sharp';
 import { linkGroups, readGroups } from './modifiers.js';
-import { OrderError, transaction, validMoney } from './orders.js';
+import { isStation, OrderError, transaction, validMoney } from './orders.js';
 
 export function readMenu(admin = false) {
   return transaction(async connection => {
@@ -11,7 +11,7 @@ export function readMenu(admin = false) {
     );
     const [items] = await connection.query<RowDataPacket[]>(
       `SELECT m.id, m.category_id, m.name, m.description, m.price, m.stock, m.is_available,
-              m.image_url, m.tags, m.revision
+              m.image_url, m.tags, m.revision, m.station, m.kitchen_sold_out
        FROM menu_items m JOIN categories c ON c.id = m.category_id
        ${admin ? '' : 'WHERE m.is_available = 1'}
        ORDER BY c.sort_order, c.id, m.id`
@@ -54,6 +54,7 @@ async function normalizePhoto(value: unknown) {
 }
 
 interface MenuInput {
+  station?: string;
   name?: string;
   description?: string | null;
   categoryId?: number;
@@ -74,6 +75,12 @@ function stockValid(stock: unknown) {
 function parseFields(body: MenuInput, creating: boolean) {
   const fields: Record<string, string | number | null> = {};
   const { name, description, price, stock, categoryId, tags, isAvailable } = body;
+  if (body.station !== undefined) {
+    if (!isStation(body.station)) {
+      throw new OrderError(400, '請選擇有效的廚房工作站');
+    }
+    fields.station = body.station;
+  }
   if (creating || name !== undefined) {
     if (typeof name !== 'string' || !name.trim() || name.trim().length > 100) {
       throw new OrderError(400, '餐點名稱請填寫 1 到 100 字');

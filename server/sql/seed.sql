@@ -67,5 +67,7 @@ INSERT INTO menu_item_groups (menu_item_id, group_id, sort_order)
 SELECT 3, 4, 1 WHERE @new_menu;
 UPDATE menu_items SET tags = JSON_ARRAY('店長推薦') WHERE @new_menu AND id IN (1, 3);
 UPDATE menu_items SET tags = JSON_ARRAY('清爽') WHERE @new_menu AND id = 6;
+UPDATE menu_items SET station = 'FRY' WHERE @new_menu AND id IN (3, 4);
+UPDATE menu_items SET station = 'DRINK' WHERE @new_menu AND id IN (5, 6);
 
 COMMIT;

@@ -51,6 +51,29 @@ async function migrateSchema() {
   if (!present.has('menu_items.revision')) {
     await connection.query('ALTER TABLE menu_items ADD COLUMN revision INT UNSIGNED NOT NULL DEFAULT 1');
   }
+  if (!present.has('menu_items.kitchen_sold_out')) {
+    await connection.query('ALTER TABLE menu_items ADD COLUMN kitchen_sold_out BOOLEAN NOT NULL DEFAULT 0');
+  }
+  if (!present.has('menu_items.station')) {
+    await connection.query("ALTER TABLE menu_items ADD COLUMN station ENUM('HOT','FRY','DRINK') NOT NULL DEFAULT 'HOT'");
+    await connection.query(
+      `UPDATE menu_items m JOIN categories c ON m.category_id = c.id
+       SET m.station = CASE WHEN c.name = '飲品' THEN 'DRINK'
+         WHEN m.name IN ('經典日式唐揚雞定食', '松露薯條') THEN 'FRY' ELSE 'HOT' END`
+    );
+  }
+  if (!present.has('order_items.station')) {
+    await connection.query("ALTER TABLE order_items ADD COLUMN station ENUM('HOT','FRY','DRINK') NOT NULL DEFAULT 'HOT'");
+    await connection.query(
+      'UPDATE order_items i JOIN menu_items m ON i.menu_item_id = m.id SET i.station = m.station'
+    );
+  }
+  if (!present.has('order_items.started_at')) {
+    await connection.query('ALTER TABLE order_items ADD COLUMN started_at TIMESTAMP(3) NULL');
+  }
+  if (!present.has('order_items.ready_at')) {
+    await connection.query('ALTER TABLE order_items ADD COLUMN ready_at TIMESTAMP(3) NULL');
+  }
   if (!present.has('payments.uq_payment_order')) {
     const [duplicates] = await connection.query<RowDataPacket[]>(
       'SELECT order_id FROM payments GROUP BY order_id HAVING COUNT(*) > 1 LIMIT 1'

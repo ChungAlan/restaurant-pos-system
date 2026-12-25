@@ -39,6 +39,7 @@ export async function setupMenu(admin) {
   await addGroup(admin, '配料', 0, 2, [['珍珠', 10.25], ['椰果', 5], ['仙草', 15]]);
   await button(admin, '餐點管理').click();
   await label(admin, '餐點分類').selectOption({ label: '夏日特調' });
+  await label(admin, '廚房工作站').selectOption('DRINK');
   await label(admin, '餐點名稱').fill('夏季奶茶');
   await label(admin, '售價').fill('60');
   await label(admin, '限量庫存').fill('3');
@@ -49,6 +50,7 @@ export async function setupMenu(admin) {
   }
   await button(admin, '上架新餐點').click();
   await button(admin, '編輯餐點 夏季奶茶').click();
+  assert.equal(await label(admin, '廚房工作站').inputValue(), 'DRINK');
   await label(admin, '餐點名稱').fill('限定奶茶');
   await button(admin, '儲存餐點').click();
   await button(admin, '編輯餐點 限定奶茶').waitFor();
@@ -130,14 +132,20 @@ export async function orderCustomTea(customer, admin) {
 }
 
 export async function finishTea({ admin, customer, kitchen, pos }) {
+  await button(kitchen, '備餐彙總').click();
+  const prep = kitchen.getByRole('article').filter({ hasText: '限定奶茶' });
+  await visible(prep.filter({ hasText: '珍珠另外裝' }), '待做 2 份');
+  assert.equal(await prep.count(), 2);
+  await visible(prep.filter({ hasText: '不要吸管' }), '待做 1 份');
+  await button(kitchen, '訂單看板').click();
   await visible(kitchen, '茶底・烏龍');
   await visible(kitchen, '配料・珍珠');
   await visible(kitchen, '單品備註・珍珠另外裝');
   await visible(kitchen, '單品備註・不要吸管');
   await kitchen.getByText(/一起上桌/).waitFor();
-  await button(kitchen, '開始製作').click();
+  await button(kitchen, '整單開始製作').click();
   await visible(customer, '廚房製作中');
-  await button(kitchen, /製作完成/).click();
+  await button(kitchen, '整單製作完成').click();
   await visible(pos, '配料・珍珠 +NT$ 11.5');
   await visible(pos, '原價 NT$ 60 · 每份 NT$ 81.5');
   await button(pos, '確認送餐').click();

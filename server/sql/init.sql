@@ -47,8 +47,10 @@ CREATE TABLE IF NOT EXISTS menu_items (
   image_url VARCHAR(255) NULL,
   tags JSON NULL,
   revision INT UNSIGNED NOT NULL DEFAULT 1,
+  station ENUM('HOT', 'FRY', 'DRINK') NOT NULL DEFAULT 'HOT',
   stock INT NULL COMMENT 'NULL 代表不限量，數值代表剩餘份數',
   is_available TINYINT(1) NOT NULL DEFAULT 1,
+  kitchen_sold_out BOOLEAN NOT NULL DEFAULT 0,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_menu_category FOREIGN KEY (category_id) REFERENCES categories(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -111,6 +113,9 @@ CREATE TABLE IF NOT EXISTS order_items (
   stock_deducted BOOLEAN NULL COMMENT '下單時是否扣庫存，NULL 為舊版訂單',
   options_json JSON NULL COMMENT '下單當時的群組、選項與加價快照',
   item_note VARCHAR(255) NULL,
+  started_at TIMESTAMP(3) NULL,
+  ready_at TIMESTAMP(3) NULL,
+  station ENUM('HOT', 'FRY', 'DRINK') NOT NULL DEFAULT 'HOT',
   status ENUM('PENDING', 'PREPARING', 'READY', 'SERVED', 'CANCELLED') NOT NULL DEFAULT 'PENDING',
   CONSTRAINT fk_order_items_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
   CONSTRAINT fk_order_items_menu FOREIGN KEY (menu_item_id) REFERENCES menu_items(id)

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { scanTable } from './scan.mjs';
 import { setupMenu, orderCustomTea, finishTea } from './menu.mjs';
+import { kitchenWorkflow } from './kitchen.mjs';
 
 const button = (page, name) => page.getByRole('button', { name });
 const visible = (page, text) => page.getByText(text, { exact: true }).waitFor();
@@ -232,6 +233,9 @@ async function exerciseRoles(t, browser, baseURL, manifest, credentials) {
     await visible(kitchen, '即時連線中');
     await orderCustomTea(customer, admin);
     await finishTea({ admin, customer, kitchen, pos });
+  });
+  await t.test('分站接單、售完同步、跨桌彙總與全部備齊後出餐結帳', async () => {
+    await kitchenWorkflow({ open, login });
   });
   assert.deepEqual(errors, []);
 }

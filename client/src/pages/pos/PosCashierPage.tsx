@@ -191,15 +191,22 @@ export default function PosCashierPage() {
     if (submitting) {
       return;
     }
+    const pending = order.items.filter(item => item.status === 'PENDING');
     if (status === 'CANCELLED') {
-      const warning = order.status === 'PENDING' ? '未開工的限量品項將回補庫存。' : '餐點已開始製作，不會回補庫存。';
+      const count = pending.reduce((sum, item) => sum + item.quantity, 0);
+      const warning = count
+        ? `尚有 ${count} 份未開工，僅回補其中的限量品項。已開工品項不回補。`
+        : '餐點已開始製作，不會回補庫存。';
       if (!window.confirm(`確定取消 ${order.order_no} 整筆訂單？${warning}`)) {
         return;
       }
     }
     setSubmitting(true);
     try {
-      await api.patch(`/api/orders/${order.id}/status`, { status, expectedStatus: order.status });
+      await api.patch(`/api/orders/${order.id}/status`, {
+        status, expectedStatus: order.status,
+        expectedPendingIds: status === 'CANCELLED' ? pending.map(item => item.id) : undefined,
+      });
       showToast(status === 'SERVED' ? '已標記為上菜完成' : '已取消訂單');
     } catch (err) {
       showToast(axios.isAxiosError(err) && err.response?.data?.message || '請核對最新訂單狀態');

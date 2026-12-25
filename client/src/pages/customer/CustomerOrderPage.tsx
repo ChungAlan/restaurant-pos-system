@@ -177,8 +177,8 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
     const handleConnect = () => {
       socket.emit('join_table', { tableCode, sessionToken: token }, sync);
     };
-    const handleStatusUpdated = ({ status }: { status: OrderRecord['status'] }) => {
-      if (status === 'PREPARING') {
+    const handleStatusUpdated = ({ status, progressOnly }: { status: OrderRecord['status']; progressOnly?: boolean }) => {
+      if (status === 'PREPARING' && !progressOnly) {
         showToast('廚房已接單，開始製作您的餐點！');
       } else if (status === 'READY') {
         showToast('您的餐點已製作完成，即將為您送上！');
@@ -230,7 +230,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
   const currentItems = new Map(menu.items.map(item => [item.id, item]));
   const unavailable = cart.find(({ menuItem }) => {
     const current = currentItems.get(menuItem.id);
-    return !current || (current.stock !== null && current.stock < quantities.get(menuItem.id)!);
+    return !current || current.kitchen_sold_out || (current.stock !== null && current.stock < quantities.get(menuItem.id)!);
   });
   const changed = new Set(cart.filter(line => {
     const item = currentItems.get(line.menuItem.id);
@@ -238,7 +238,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
   }));
   const locked = submitting || !!pending || closed;
   const selected = detail && currentItems.get(detail.id);
-  const remaining = selected && selected.stock !== null
+  const remaining = selected?.kitchen_sold_out ? 0 : selected && selected.stock !== null
     ? Math.max(0, selected.stock - (quantities.get(selected.id) ?? 0) + (detail?.line?.quantity ?? 0))
     : null;
   const totalCount = cart.reduce((sum, line) => sum + line.quantity, 0);
@@ -524,7 +524,8 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
               </p>
             ) : unavailable ? (
               <p role="alert" className="text-sm text-rose-700">
-                「{unavailable.menuItem.name}」已停售或庫存不足，請減少份數或移除。
+                「{unavailable.menuItem.name}」{currentItems.get(unavailable.menuItem.id)?.kitchen_sold_out
+                  ? '已售完，請移除後再送單。' : '已停售或庫存不足，請減少份數或移除。'}
               </p>
             ) : null}
             <button

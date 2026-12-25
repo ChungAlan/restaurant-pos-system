@@ -19,7 +19,7 @@ export default function CartLines({ cart, locked, currentItems, quantities, chan
       {cart.map(line => {
         const { menuItem, choices, note, quantity } = line;
         const item = currentItems.get(menuItem.id);
-        const limit = !item || (item.stock !== null && (quantities.get(item.id) ?? 0) >= item.stock);
+        const limit = !item || !!item.kitchen_sold_out || (item.stock !== null && (quantities.get(item.id) ?? 0) >= item.stock);
         return (
           <article key={lineKey(line)} className="space-y-2 py-3">
             <div className="flex items-start justify-between gap-2 font-bold">

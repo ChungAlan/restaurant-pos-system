@@ -1,4 +1,7 @@
-import type { MenuItem, ModifierGroup } from '../types';
+import type { MenuItem, ModifierGroup, Station } from '../types';
+
+export const stationLabels: Record<Station, string> = { HOT: '熱台', FRY: '炸台', DRINK: '飲料站' };
+export const stations = Object.keys(stationLabels) as Station[];
 
 export function matchesMenu(item: MenuItem, search: string) {
   const query = search.trim().toLocaleLowerCase();

@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { ImagePlus, Pencil, Plus, Search, Utensils } from 'lucide-react';
-import { groupRule, matchesMenu } from '../../lib/menu';
+import { groupRule, matchesMenu, stationLabels, stations } from '../../lib/menu';
 import type { MenuItem } from '../../types';
 import type { EditorProps } from './MenuManager';
 
@@ -46,6 +46,7 @@ function ItemForm({ menu, editing, save, close }: ItemFormProps) {
       const data = new FormData(event.currentTarget);
       const stock = data.get('stock') === '' ? null : Number(data.get('stock'));
       const body = {
+        station: data.get('station'),
         name: data.get('name'), price: Number(data.get('price')), description: data.get('description'),
         categoryId: category, groupIds: groups, tags: tagList, photo, expectedRevision: editing?.revision,
         ...(editing && stock === editing.stock ? {} : { stock, expectedStock: editing?.stock }),
@@ -82,6 +83,11 @@ function ItemForm({ menu, editing, save, close }: ItemFormProps) {
         <select aria-label="餐點分類" required value={category ?? ''} onChange={e => setCategory(Number(e.target.value))}>
           {!menu.categories.some(c => c.id === category) && <option value="">請選擇分類</option>}
           {menu.categories.map(c => <option value={c.id} key={c.id}>{c.name}</option>)}
+        </select>
+      </label>
+      <label>廚房工作站
+        <select name="station" aria-label="廚房工作站" defaultValue={editing?.station ?? 'HOT'}>
+          {stations.map(station => <option key={station} value={station}>{stationLabels[station]}</option>)}
         </select>
       </label>
       <label>餐點名稱<input name="name" required maxLength={100} defaultValue={editing?.name}
@@ -128,7 +134,7 @@ export default function ItemManager({ menu, save }: EditorProps) {
   const [category, setCategory] = useState('');
   const [state, setState] = useState('');
   const items = menu.items.filter(item => matchesMenu(item, search) && (!category || item.category_id === Number(category))
-    && (!state || state === (!item.is_available ? 'hidden' : item.stock === 0 ? 'sold' : 'active')));
+    && (!state || state === (!item.is_available ? 'hidden' : item.stock === 0 || item.kitchen_sold_out ? 'sold' : 'active')));
 
   function select(item: MenuItem | null) {
     setEditing(item);
@@ -171,8 +177,9 @@ export default function ItemManager({ menu, save }: EditorProps) {
               <div className="min-w-36 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <b className="break-all">{item.name}</b>
-                  <span className={`text-xs font-bold ${item.is_available && item.stock !== 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                    {!item.is_available ? '已停售' : item.stock === 0 ? '已售完' : '供應中'}
+                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">{stationLabels[item.station]}</span>
+                  <span className={`text-xs font-bold ${item.is_available && item.stock !== 0 && !item.kitchen_sold_out ? 'text-emerald-700' : 'text-rose-700'}`}>
+                    {!item.is_available ? '已停售' : item.kitchen_sold_out ? '廚房暫停供應' : item.stock === 0 ? '已售完' : '供應中'}
                   </span>
                 </div>
                 <p className="hint">{menu.categories.find(c => c.id === item.category_id)?.name} · NT$ {item.price} · {item.stock === null ? '不限量' : `剩 ${item.stock} 份`}</p>

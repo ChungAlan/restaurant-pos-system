@@ -113,7 +113,7 @@ export default function DishDialog({ item, groups, line, remaining, close, save 
             </div>
           </div>
           {(tooMany || !valid) && <p className="text-sm text-orange-800">
-            {tooMany ? '庫存不足，請減少份數' : '請依各群組的規則選擇餐點規格'}
+            {item.kitchen_sold_out ? '餐點已售完，請選擇其他餐點' : tooMany ? '庫存不足，請減少份數' : '請依各群組的規則選擇餐點規格'}
           </p>}
           <button disabled={!valid || tooMany} onClick={() => save({ menuItem: item, choices, quantity, note: note.trim() })}
             className="flex w-full items-center justify-between rounded-2xl bg-orange-600 px-5 py-3.5 font-bold text-white disabled:bg-slate-400">
