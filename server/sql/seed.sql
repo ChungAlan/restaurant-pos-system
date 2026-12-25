@@ -4,9 +4,9 @@ SET NAMES utf8mb4;
 START TRANSACTION;
 
 INSERT INTO users (id, username, password_hash, display_name, role) VALUES
-  (1, 'boss', '$2b$10$dVCeWThPQ9av/07XFBey/OGkJnXzv7GqiB0vWR98LDSq/bEMfgNrG', '王老闆', 'ADMIN'),
-  (2, 'chef', '$2b$10$cQqL50IG4z850OUuSgLDe.xaBsHqqKL1QXkj04zeIm5Zkp.47gH/u', '阿明主廚', 'KITCHEN'),
-  (3, 'cashier', '$2b$10$D3lZS0tZoGQVc8w8okUWIuVS9Hv9sSoqgf4TNKGSDb/VTKCJQU17a', '小美收銀', 'CASHIER')
+  (1, 'boss', COALESCE(@boss_hash, '$2b$10$dVCeWThPQ9av/07XFBey/OGkJnXzv7GqiB0vWR98LDSq/bEMfgNrG'), '王老闆', 'ADMIN'),
+  (2, 'chef', COALESCE(@chef_hash, '$2b$10$cQqL50IG4z850OUuSgLDe.xaBsHqqKL1QXkj04zeIm5Zkp.47gH/u'), '阿明主廚', 'KITCHEN'),
+  (3, 'cashier', COALESCE(@cashier_hash, '$2b$10$D3lZS0tZoGQVc8w8okUWIuVS9Hv9sSoqgf4TNKGSDb/VTKCJQU17a'), '小美收銀', 'CASHIER')
 ON DUPLICATE KEY UPDATE id = id;
 
 INSERT INTO dining_tables (id, table_code, capacity, status, session_token) VALUES

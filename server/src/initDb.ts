@@ -12,6 +12,24 @@ async function runSql(file: string) {
   console.log(`已在 ${dbConfig.database} 執行 ${file}`);
 }
 
+// 空白的展示站可明確指定三組獨立密碼。啟動後重建容器不會重設員工密碼。
+async function seedEmptyDatabase() {
+  if (process.env.NODE_ENV === 'production') {
+    const roles = ['BOSS', 'CHEF', 'CASHIER'];
+    const passwords = roles.map((role) => process.env['BOOTSTRAP_' + role + '_PASSWORD'] ?? '');
+    if (passwords.every((password) => !password)) {
+      return;
+    }
+    if (new Set(passwords).size !== roles.length ||
+        passwords.some((password) => password.trim().length < 16 || Buffer.byteLength(password) > 72)) {
+      throw new Error('初始化展示站需要三組不同密碼，每組至少 16 字元，最多 72 位元組。');
+    }
+    const hashes = await Promise.all(passwords.map((password) => bcrypt.hash(password, 12)));
+    await connection.execute('SET @boss_hash = ?, @chef_hash = ?, @cashier_hash = ?', hashes);
+  }
+  await runSql('seed.sql');
+}
+
 // CREATE TABLE IF NOT EXISTS 不會替舊資料卷補欄位。每次只執行尚未完成的新增操作。
 async function migrateOrders() {
   const [columns] = await connection.query<RowDataPacket[]>(
@@ -82,10 +100,13 @@ try {
       `SELECT EXISTS(SELECT 1 FROM users) OR EXISTS(SELECT 1 FROM dining_tables)
            OR EXISTS(SELECT 1 FROM categories) OR EXISTS(SELECT 1 FROM menu_items) AS populated`
     );
-    if (!rows[0]!.populated && process.env.NODE_ENV !== 'production') {
-      await runSql('seed.sql');
+    if (!rows[0]!.populated) {
+      await seedEmptyDatabase();
     }
   } else if (!process.argv.includes('--schema-only')) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('正式環境請用 --schema-only 更新結構，或以 --bootstrap 初始化空白展示站。');
+    }
     await runSql('seed.sql');
   }
 } finally {

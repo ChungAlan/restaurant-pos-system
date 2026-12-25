@@ -187,8 +187,9 @@ export function createOrderRouter(io: Server) {
   const router = Router();
 
   router.get('/tables/:tableCode/session', async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
     const { tableCode } = req.params;
-    const token = req.query.token;
+    const token = req.get('X-Table-Session') ?? req.query.token;
     const session = await transaction(async (connection) => {
       const [tables] = await connection.query<TableRow[]>(
         'SELECT id, table_code, capacity, status, session_token FROM dining_tables WHERE table_code = ?',

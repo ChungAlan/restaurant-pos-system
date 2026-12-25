@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useParams, useSearchParams } from 'react-router-dom';
+import { useLocation, useParams } from 'react-router-dom';
 import axios from 'axios';
 import dayjs from 'dayjs';
 import {
@@ -57,8 +57,9 @@ function saveAttempt(key: string, attempt: Attempt | null) {
 
 export default function CustomerOrderPage() {
   const { tableCode = '' } = useParams();
-  const [searchParams] = useSearchParams();
-  const token = searchParams.get('token') || '';
+  const { hash, search } = useLocation();
+  // 既有的 ?token= 連結仍可使用到該桌清桌為止。
+  const token = new URLSearchParams(hash.slice(1)).get('token') ?? new URLSearchParams(search).get('token') ?? '';
 
   return <TableOrder key={`${tableCode}:${token}`} tableCode={tableCode} token={token} />;
 }
@@ -128,7 +129,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
     const signal = beginSessionRequest();
     try {
       const { data } = await axios.get<{ table: { status: TableStatus }; orders: OrderRecord[] }>(
-        `/api/tables/${tableCode}/session`, { params: { token }, signal }
+        `/api/tables/${encodeURIComponent(tableCode)}/session`, { headers: { 'X-Table-Session': token }, signal }
       );
       if (signal.aborted) {
         return;

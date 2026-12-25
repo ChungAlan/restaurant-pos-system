@@ -1,0 +1,35 @@
+# 僅與 docker-compose.yml 一起使用。展示站有獨立網路、密鑰和資料卷。
+name: restaurant-pos-preview
+
+services:
+  mysql:
+    restart: "no"
+  api:
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      BOOTSTRAP_BOSS_PASSWORD: ${PREVIEW_BOSS:?Run node scripts/preview.mjs up}
+      BOOTSTRAP_CHEF_PASSWORD: ${PREVIEW_CHEF:?Run node scripts/preview.mjs up}
+      BOOTSTRAP_CASHIER_PASSWORD: ${PREVIEW_CASHIER:?Run node scripts/preview.mjs up}
+  web:
+    restart: "no"
+    ports: !reset []
+    networks: [edge]
+  tunnel:
+    image: cloudflare/cloudflared@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+    command: tunnel --no-autoupdate --protocol http2 --url http://web:8080
+    restart: "no"
+    depends_on:
+      web:
+        condition: service_healthy
+    networks: [edge, internet]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+networks:
+  frontend:
+    internal: true
+  edge:
+    internal: true
+  internet:
