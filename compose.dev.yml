@@ -1,0 +1,31 @@
+# 原本的開發資料庫，供主機上的 Vite 和 API 使用。
+name: restaurant-pos-system
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: restaurant_mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:?Use --env-file server/.env}
+      MYSQL_DATABASE: ${DB_NAME:-restaurant_pos}
+      TZ: Asia/Taipei
+    ports:
+      - "127.0.0.1:${DB_PORT:-3306}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./server/sql/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./server/sql/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$${MYSQL_ROOT_PASSWORD}" mysql --protocol=TCP -h 127.0.0.1
+          -uroot "$${MYSQL_DATABASE}" -e "SELECT 1" > /dev/null
+      interval: 3s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+volumes:
+  mysql_data:

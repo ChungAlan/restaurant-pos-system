@@ -61,3 +61,6 @@ jobs:
 
       - name: Test the production client in Chromium
         run: npm --prefix client run test:browser
+
+      - name: Verify Nginx, API and MySQL in Docker Compose
+        run: npm --prefix client run test:compose

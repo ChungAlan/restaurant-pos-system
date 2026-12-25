@@ -76,7 +76,16 @@ try {
   await runSql('init.sql');
   await migrateOrders();
   await migrateDemoAccess();
-  if (!process.argv.includes('--schema-only')) {
+  if (process.argv.includes('--bootstrap')) {
+    // 容器啟動時只在空資料庫建立展示資料，重啟不補回曾移除的帳號或餐點。
+    const [rows] = await connection.query<RowDataPacket[]>(
+      `SELECT EXISTS(SELECT 1 FROM users) OR EXISTS(SELECT 1 FROM dining_tables)
+           OR EXISTS(SELECT 1 FROM categories) OR EXISTS(SELECT 1 FROM menu_items) AS populated`
+    );
+    if (!rows[0]!.populated && process.env.NODE_ENV !== 'production') {
+      await runSql('seed.sql');
+    }
+  } else if (!process.argv.includes('--schema-only')) {
     await runSql('seed.sql');
   }
 } finally {
