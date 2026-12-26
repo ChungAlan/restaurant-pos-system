@@ -1,3 +1,4 @@
+import { audit } from './audit.js';
 import type { Router } from 'express';
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import type { Server } from 'socket.io';
@@ -106,6 +107,7 @@ export async function recordReceipt(connection: PoolConnection, userId: number, 
     'INSERT INTO payments (order_id, cashier_id, method, amount_due, amount_paid, change_given) VALUES ?', [payments]
   );
   await connection.query('INSERT INTO receipt_orders (order_id, receipt_id, discount, tenders) VALUES ?', [parts]);
+  await audit(connection, userId, '收款', '收據 #' + receipt.insertId, `實收 ${snapshot.totalDue} 元，折抵 ${snapshot.discount} 元`);
   return receipt.insertId;
 }
 
@@ -139,6 +141,7 @@ export function registerFinance(router: Router, io: Server) {
       const [row] = await connection.execute<ResultSetHeader>(
         'INSERT INTO cashier_shifts (cashier_id, opening) VALUES (?, ?)', [user.id, opening]
       );
+      await audit(connection, user.id, '開班', '班次 #' + row.insertId, `備用金 ${opening} 元`);
       return row.insertId;
     });
     res.status(201).json({ id });
@@ -162,6 +165,7 @@ export function registerFinance(router: Router, io: Server) {
       await connection.execute(
         'UPDATE cashier_shifts SET closed_at = NOW(), counted = ?, expected = ? WHERE id = ?', [counted, expected, shift.id]
       );
+      await audit(connection, user.id, '交班', '班次 #' + shift.id, `應有 ${expected} 元，實際 ${counted} 元`);
       return { expected, difference: (cents(counted) - cents(expected)) / 100 };
     });
     res.json(result);
@@ -183,6 +187,7 @@ export function registerFinance(router: Router, io: Server) {
       if (!result.affectedRows) {
         throw new OrderError(409, '僅能退回本人當班尚未退款的收據');
       }
+      await audit(connection, user.id, '退款', '收據 #' + Number(req.params.id), reason.trim());
     });
     void notifyStaff(io, ['reports'], 'report_updated', null);
     res.json({ message: '已登記整筆退款' });

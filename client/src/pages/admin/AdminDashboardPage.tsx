@@ -16,12 +16,16 @@ import { useStaff } from '../../lib/staff';
 import { useLatestRequest } from '../../lib/useLatestRequest';
 
 const MenuManager = lazy(() => import('./MenuManager'));
+const StaffPanel = lazy(() => import('./StaffPanel'));
+
+const sections = { ANALYTICS: '營運報表', MENU: '菜單與庫存', STAFF: '員工與紀錄' };
 
 export default function AdminDashboardPage() {
   const { api, socket, user, logout } = useStaff();
 
   // 後台分頁與資料
-  const [activeTab, setActiveTab] = useState<'ANALYTICS' | 'MENU'>('ANALYTICS');
+  const [activeTab, setActiveTab] = useState<keyof typeof sections>('ANALYTICS');
+  const [refreshId, setRefreshId] = useState(0);
   const [days, setDays] = useState<7 | 30 | 90>(7);
   const [report, setReport] = useState<AnalyticsData | null>(null);
   const [reportFailed, setReportFailed] = useState(false);
@@ -130,6 +134,7 @@ export default function AdminDashboardPage() {
   }, [analytics, refreshReport, reportFailed]);
 
   const handleManualRefresh = async () => {
+    setRefreshId(id => id + 1);
     setLoadingData(true);
     try {
       await Promise.all([refreshReport(true), refreshMenu()]);
@@ -200,28 +205,14 @@ export default function AdminDashboardPage() {
 
         <div className="flex flex-wrap items-center gap-2.5">
           {/* 分頁切換 */}
-          <div className="bg-slate-100 p-1 rounded-xl flex gap-1">
-            <button
-              onClick={() => setActiveTab('ANALYTICS')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${
-                activeTab === 'ANALYTICS'
-                  ? 'bg-white text-indigo-600 shadow-xs'
-                  : 'text-slate-600'
-              }`}
-            >
-              營運報表
-            </button>
-            <button
-              onClick={() => setActiveTab('MENU')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${
-                activeTab === 'MENU'
-                  ? 'bg-white text-indigo-600 shadow-xs'
-                  : 'text-slate-600'
-              }`}
-            >
-              菜單與庫存 ({menu?.items.length ?? 0})
-            </button>
-          </div>
+          <nav aria-label="營運管理" className="bg-slate-100 p-1 rounded-xl flex flex-wrap gap-1">
+            {(Object.keys(sections) as (keyof typeof sections)[]).map(tab => (
+              <button key={tab} aria-pressed={activeTab === tab} onClick={() => setActiveTab(tab)}
+                className="px-3.5 py-2 rounded-lg text-sm font-bold transition text-slate-600 aria-pressed:bg-white aria-pressed:text-indigo-600 aria-pressed:shadow-xs">
+                {sections[tab]}{tab === 'MENU' && ` (${menu?.items.length ?? 0})`}
+              </button>
+            ))}
+          </nav>
 
           <button
             onClick={handleManualRefresh}
@@ -294,6 +285,11 @@ export default function AdminDashboardPage() {
         </main>
       )}
 
+      {activeTab === 'STAFF' && (
+        <LoadBoundary label="員工與紀錄" className="p-8">
+          <StaffPanel refreshId={refreshId} />
+        </LoadBoundary>
+      )}
       {activeTab === 'MENU' && (
         <LoadBoundary label="菜單管理" className="p-12">
           {menu ? <MenuManager menu={menu} refresh={refreshMenu} toast={showToast} /> : (

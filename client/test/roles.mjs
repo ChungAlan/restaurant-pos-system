@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { scanTable } from './scan.mjs';
@@ -317,6 +318,30 @@ async function exerciseRoles(t, browser, baseURL, manifest, credentials) {
     await pos.getByLabel('實際盤點').fill('499');
     await button(pos, '確認交班').click();
     await visible(pos, '交班差額 NT$ -1');
+  });
+  await t.test('老闆新增廚房員工，停權同步登出並保留收款和帳號異動紀錄', async () => {
+    const admin = await open('/admin');
+    await login(admin, 'boss');
+    await button(admin, '員工與紀錄').click();
+    await visible(admin, '客訴退款');
+    const password = randomUUID();
+    await admin.getByLabel('員工帳號').fill('test-crew');
+    await admin.getByLabel('員工姓名').fill('小冬');
+    await admin.getByLabel('員工職務').selectOption('KITCHEN');
+    await admin.getByLabel('登入密碼').fill(password);
+    await button(admin, '建立員工').click();
+    await button(admin, '編輯 test-crew').click();
+    const kitchen = await open('/kitchen');
+    await kitchen.getByLabel('帳號').fill('test-crew');
+    await kitchen.getByLabel('密碼').fill(password);
+    await button(kitchen, /^登入/).click();
+    await visible(kitchen, '即時連線中');
+    await admin.getByLabel('啟用帳號').uncheck();
+    await button(admin, '儲存員工').click();
+    await visible(kitchen, '此工作台已登出或登入已到期，請重新登入');
+    await visible(admin, '小冬 · KITCHEN · 停用');
+    await kitchen.close();
+    await admin.close();
   });
   assert.deepEqual(errors, []);
 }

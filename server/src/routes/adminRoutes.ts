@@ -7,6 +7,7 @@ import { OrderError, transaction } from '../orders.js';
 import { getAnalytics, parseDays, revenueCsv } from '../analytics.js';
 import { pool } from '../db.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
+import { registerStaff } from '../staff.js';
 
 function categoryFields(body: { name?: string; sortOrder?: number }) {
   const { name, sortOrder } = body;
@@ -32,6 +33,7 @@ export function createAdminRouter(io: Server) {
   router.use('/admin', authenticate, requireRole('ADMIN'));
   router.use('/admin/menu', json({ limit: '7mb' }));
   router.use('/admin', json());
+  registerStaff(router, io);
 
   router.get('/admin/analytics', async (req, res) => {
     res.json(await getAnalytics(parseDays(req.query.days)));

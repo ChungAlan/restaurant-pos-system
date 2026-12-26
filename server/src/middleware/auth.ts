@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
-import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
+import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { pool } from '../db.js';
 
 export type Role = 'ADMIN' | 'KITCHEN' | 'CASHIER';
@@ -59,17 +59,23 @@ export function readStaffCookie(header: string | undefined, role: Role) {
   return header?.split(';').map((part) => part.trim()).find((part) => part.startsWith(prefix))?.slice(prefix.length);
 }
 
-export async function issueSession(user: AuthUser) {
+export async function issueSession(user: AuthUser, revision: number) {
   const id = randomUUID();
   const expiresAt = Math.floor(Date.now() / 1000) + sessionSeconds;
   const token = jwt.sign({ role: user.role, exp: expiresAt }, secret, {
     algorithm: 'HS256', issuer, subject: String(user.id), jwtid: id,
   });
   await pool.query('DELETE FROM staff_sessions WHERE expires_at <= NOW()');
-  await pool.query(
-    'INSERT INTO staff_sessions (id, user_id, expires_at) VALUES (?, ?, FROM_UNIXTIME(?))',
-    [id, user.id, expiresAt]
+  // bcrypt 比對期間若有人重設密碼或改權限，不可用舊資料建立新工作階段。
+  const [created] = await pool.query<ResultSetHeader>(
+    `INSERT INTO staff_sessions (id, user_id, expires_at)
+     SELECT ?, id, FROM_UNIXTIME(?) FROM users
+     WHERE id = ? AND revision = ? AND is_active = 1 FOR SHARE`,
+    [id, expiresAt, user.id, revision]
   );
+  if (!created.affectedRows) {
+    return null;
+  }
   return { token, id };
 }
 

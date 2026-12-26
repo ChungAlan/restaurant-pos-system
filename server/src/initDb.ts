@@ -34,7 +34,7 @@ async function seedEmptyDatabase() {
 async function migrateSchema() {
   const [columns] = await connection.query<RowDataPacket[]>(
     `SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS
-     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('orders', 'order_items', 'menu_items')`
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('orders', 'order_items', 'menu_items', 'users')`
   );
   const [indexes] = await connection.query<RowDataPacket[]>(
     `SELECT TABLE_NAME, INDEX_NAME FROM information_schema.STATISTICS
@@ -45,6 +45,9 @@ async function migrateSchema() {
     ...indexes.map((row) => `${row.TABLE_NAME}.${row.INDEX_NAME}`),
   ]);
 
+  if (!present.has('users.revision')) {
+    await connection.query('ALTER TABLE users ADD COLUMN revision INT UNSIGNED NOT NULL DEFAULT 1');
+  }
   if (!present.has('menu_items.tags')) {
     await connection.query('ALTER TABLE menu_items ADD COLUMN tags JSON NULL');
   }

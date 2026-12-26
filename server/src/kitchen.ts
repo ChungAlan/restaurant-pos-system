@@ -1,3 +1,4 @@
+import { audit } from './audit.js';
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { sessionUser, type StaffSession } from './middleware/auth.js';
 import { lockTable, OrderError, transaction, type OrderRow, type OrderStatus, type Station } from './orders.js';
@@ -120,6 +121,9 @@ export function changeStatus(staff: StaffSession, orderId: number, change: Chang
       }
     }
     const restocked = status === 'CANCELLED' && pending.length > 0;
+    if (status === 'CANCELLED') {
+      await audit(connection, staff.user.id, '取消訂單', '訂單 #' + orderId, `取消 ${targets.length} 項，未動工 ${pending.length} 項`);
+    }
     if (restocked) {
       await restoreStock(connection, orderId);
     }
