@@ -134,7 +134,7 @@ export default function TicketBoard({ orders, allowBatch, busy, failed, advance 
                     ))}
                     {status === 'READY' ? (
                       <p className="rounded-lg bg-emerald-400/10 p-2 text-center text-sm font-bold text-emerald-300">
-                        {order.status === 'READY' ? '等待外場確認送餐' : '等候其他品項'}
+                        等待外場確認送餐
                       </p>
                     ) : batch && (
                       <button className={'w-full ' + button} disabled={disabled} onClick={() => advance(order)}>

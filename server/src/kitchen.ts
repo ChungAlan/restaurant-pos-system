@@ -70,7 +70,7 @@ export function changeStatus(staff: StaffSession, orderId: number, change: Chang
   }
   const allowed = staff.user.role === 'KITCHEN'
     ? status === 'PREPARING' || status === 'READY'
-    : !single && (status === 'SERVED' || status === 'CANCELLED');
+    : status === 'SERVED' || (!single && status === 'CANCELLED');
   if (!allowed) {
     throw new OrderError(403, '此職務無權執行這項訂單操作');
   }
@@ -98,7 +98,10 @@ export function changeStatus(staff: StaffSession, orderId: number, change: Chang
     const [lines] = await connection.query<Line[]>(
       'SELECT id, station, status FROM order_items WHERE order_id = ? ORDER BY id FOR UPDATE', [orderId]
     );
-    const targets = single ? lines.filter(line => line.id === itemId) : lines;
+    if (status === 'CANCELLED' && lines.some(line => line.status === 'SERVED')) {
+      throw new OrderError(409, '已有餐點送達，無法取消整單');
+    }
+    const targets = lines.filter(line => single ? line.id === itemId : line.status !== 'SERVED');
     const previous = single ? targets[0]?.status : order.status;
     if (!previous || !targets.length || (expectedStatus !== undefined && previous !== expectedStatus) ||
         !transitions[previous].includes(status)) {
@@ -120,13 +123,19 @@ export function changeStatus(staff: StaffSession, orderId: number, change: Chang
     if (restocked) {
       await restoreStock(connection, orderId);
     }
-    const time = status === 'PREPARING' ? ', started_at = NOW(3)' : status === 'READY' ? ', ready_at = NOW(3)' : '';
+    const time = status === 'PREPARING' ? ', started_at = NOW(3)' : status === 'READY' ? ', ready_at = NOW(3)' :
+      status === 'SERVED' ? ', served_at = NOW(3), served_by = ?' : '';
     await connection.query(
       `UPDATE order_items SET status = ?${time} WHERE order_id = ? AND id IN (?)`,
-      [status, orderId, targets.map(line => line.id)]
+      [status, ...(status === 'SERVED' ? [staff.user.id] : []), orderId, targets.map(line => line.id)]
     );
-    // 只要有一道未完成，跨站訂單就不能交給外場。
-    const next = single && lines.some(line => line.id !== itemId && line.status !== 'READY') ? 'PREPARING' : status;
+    // 只由仍未送達的明細推導整單狀態，部分送餐後繼續製作其他餐點。
+    for (const line of targets) {
+      line.status = status;
+    }
+    const remaining = lines.filter(line => line.status !== 'SERVED');
+    const next = status === 'CANCELLED' ? 'CANCELLED' : !remaining.length ? 'SERVED' :
+      remaining.every(line => line.status === 'READY') ? 'READY' : 'PREPARING';
     if (order.status !== next) {
       await connection.query('UPDATE orders SET status = ? WHERE id = ?', [next, orderId]);
     }

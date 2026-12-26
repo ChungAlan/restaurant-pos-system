@@ -23,11 +23,12 @@ export default function OrderLines({ items }: { items: OrderItemRecord[] }) {
   const partial = items.some(item => item.status !== items[0].status);
   const total = items.reduce((sum, item) => sum + item.quantity, 0);
   const ready = items.reduce((sum, item) => sum + (item.status === 'READY' ? item.quantity : 0), 0);
+  const served = items.reduce((sum, item) => sum + (item.status === 'SERVED' ? item.quantity : 0), 0);
   return (
     <div className="space-y-2">
       {partial && (
         <p className="rounded-lg bg-emerald-50 px-2 py-1 text-xs font-bold text-emerald-800">
-          已備妥 {ready} / {total} 份
+          {served ? '已送達' : '已備妥'} {served || ready} / {total} 份
         </p>
       )}
       <ul className="space-y-2 text-sm text-slate-800">

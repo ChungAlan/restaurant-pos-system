@@ -30,6 +30,39 @@ CREATE TABLE IF NOT EXISTS dining_tables (
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- 一次用餐共用一個桌次，即使加點多次，人數也只記錄一次。
+CREATE TABLE IF NOT EXISTS dining_visits (
+  table_id INT NOT NULL,
+  session_token VARCHAR(64) NOT NULL,
+  guest_count INT NULL,
+  opened_by INT NULL,
+  opened_at TIMESTAMP NULL,
+  closed_at TIMESTAMP NULL,
+  PRIMARY KEY (table_id, session_token),
+  FOREIGN KEY (table_id) REFERENCES dining_tables(id),
+  FOREIGN KEY (opened_by) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS service_requests (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  table_id INT NOT NULL,
+  session_token VARCHAR(64) NOT NULL,
+  request_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  kind ENUM('WATER','UTENSILS','ASSISTANCE','CHECKOUT') NOT NULL,
+  note VARCHAR(80) NOT NULL DEFAULT '',
+  status ENUM('PENDING','ACCEPTED','COMPLETED','CANCELLED') NOT NULL DEFAULT 'PENDING',
+  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  accepted_at TIMESTAMP(3) NULL,
+  accepted_by INT NULL,
+  finished_at TIMESTAMP(3) NULL,
+  finished_by INT NULL,
+  UNIQUE KEY uq_service_retry (table_id, session_token, request_id),
+  INDEX idx_service_active (status, table_id, session_token),
+  FOREIGN KEY (table_id) REFERENCES dining_tables(id),
+  FOREIGN KEY (accepted_by) REFERENCES users(id),
+  FOREIGN KEY (finished_by) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- 3. 菜單分類表
 CREATE TABLE IF NOT EXISTS categories (
   id INT AUTO_INCREMENT PRIMARY KEY,
@@ -115,6 +148,8 @@ CREATE TABLE IF NOT EXISTS order_items (
   item_note VARCHAR(255) NULL,
   started_at TIMESTAMP(3) NULL,
   ready_at TIMESTAMP(3) NULL,
+  served_at TIMESTAMP(3) NULL,
+  served_by INT NULL,
   station ENUM('HOT', 'FRY', 'DRINK') NOT NULL DEFAULT 'HOT',
   status ENUM('PENDING', 'PREPARING', 'READY', 'SERVED', 'CANCELLED') NOT NULL DEFAULT 'PENDING',
   CONSTRAINT fk_order_items_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,

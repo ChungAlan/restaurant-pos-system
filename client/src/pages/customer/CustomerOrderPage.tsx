@@ -12,7 +12,8 @@ import {
 } from 'lucide-react';
 import { createSocket } from '../../lib/socket';
 import { useLatestRequest } from '../../lib/useLatestRequest';
-import type { CartItem, MenuData, OrderRecord, TableStatus } from '../../types';
+import type { CartItem, MenuData, OrderRecord, ServiceRequest, TableStatus } from '../../types';
+import ServiceBell from './ServiceBell';
 import OrderLines from '../../components/OrderLines';
 import DishList from './DishList';
 import DishDialog from './DishDialog';
@@ -79,6 +80,8 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
   const [menu, setMenu] = useState<MenuData>({ categories: [], items: [], groups: [] });
   const [detail, setDetail] = useState<{ id: number; line?: CartItem } | null>(null);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [visit, setVisit] = useState<{ status: TableStatus; guestCount: number | null }>();
+  const [requests, setRequests] = useState<ServiceRequest[]>([]);
   const [cart, setCart] = useState<CartItem[]>(pending?.cart ?? []);
   const [note, setNote] = useState(pending?.note ?? '');
 
@@ -134,13 +137,15 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
   const refreshSession = useCallback(async () => {
     const signal = beginSessionRequest();
     try {
-      const { data } = await axios.get<{ table: { status: TableStatus }; orders: OrderRecord[] }>(
+      const { data } = await axios.get<{ table: typeof visit; orders: OrderRecord[]; requests: ServiceRequest[] }>(
         `/api/tables/${encodeURIComponent(tableCode)}/session`, { headers: { 'X-Table-Session': token }, signal }
       );
-      if (signal.aborted) {
+      if (signal.aborted || !data.table) {
         return;
       }
       sessionLoaded.current = true;
+      setVisit(data.table);
+      setRequests(data.requests);
       setOrders(data.orders);
       const paid = data.table.status === 'NEEDS_CLEANING';
       setClosed(paid);
@@ -180,7 +185,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
     const handleStatusUpdated = ({ status, progressOnly }: { status: OrderRecord['status']; progressOnly?: boolean }) => {
       if (status === 'PREPARING' && !progressOnly) {
         showToast('廚房已接單，開始製作您的餐點！');
-      } else if (status === 'READY') {
+      } else if (status === 'READY' && !progressOnly) {
         showToast('您的餐點已製作完成，即將為您送上！');
       } else if (status === 'CANCELLED') {
         showToast('本桌有訂單已取消，請查看已點紀錄');
@@ -204,6 +209,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
     socket.on('connect_error', refreshSession);
     socket.on('menu_updated', refreshMenu);
     socket.on('order_created', refreshSession);
+    socket.on('table_updated', refreshSession);
     socket.on('order_status_updated', handleStatusUpdated);
     socket.on('session_reset', handleReset);
     if (socket.connected) {
@@ -216,6 +222,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
       socket.off('connect_error', refreshSession);
       socket.off('menu_updated', refreshMenu);
       socket.off('order_created', refreshSession);
+      socket.off('table_updated', refreshSession);
       socket.off('order_status_updated', handleStatusUpdated);
       socket.off('session_reset', handleReset);
       socket.disconnect();
@@ -355,10 +362,12 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
       {/* 頂部桌號標頭 */}
       <header className="sticky top-0 z-20 bg-white border-b border-slate-200 px-4 pt-4 pb-3">
         <div className="flex items-center justify-between mb-3">
-          <div>
-            <h1 className="text-lg font-bold text-slate-900">饗味小館 QR 點餐</h1>
-            <p className="text-xs text-slate-500">掃碼點餐，現點現做</p>
+          <div className="min-w-0">
+            <h1 className="text-base font-bold text-slate-900">饗味小館</h1>
+            <p className="text-xs text-slate-500">{visit?.guestCount ? visit.guestCount + ' 人用餐' : '掃碼點餐'}</p>
           </div>
+          {!closed && visit?.status === 'OCCUPIED' && <ServiceBell tableCode={tableCode} token={token}
+            requests={requests} refresh={refreshSession} newId={newRequestId} />}
           <span className="px-3 py-1 rounded-full bg-orange-100 text-orange-700 font-bold text-sm">
             桌號 {tableCode}
           </span>

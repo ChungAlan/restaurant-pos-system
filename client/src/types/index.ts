@@ -65,6 +65,7 @@ export interface OrderItemRecord {
   station: Station;
   started_at: string | null;
   ready_at: string | null;
+  served_at: string | null;
   item_name_snapshot: string;
   base_price_snapshot: string | number | null;
   options_json: SelectedChoice[] | Record<string, string> | null;
@@ -87,7 +88,19 @@ export interface OrderRecord {
 
 export type TableStatus = 'AVAILABLE' | 'OCCUPIED' | 'NEEDS_CLEANING';
 
+export interface ServiceRequest {
+  id: number;
+  kind: 'WATER' | 'UTENSILS' | 'ASSISTANCE' | 'CHECKOUT';
+  status: 'PENDING' | 'ACCEPTED' | 'COMPLETED' | 'CANCELLED';
+  note: string;
+  created_at: string;
+  accepted_by_name?: string | null;
+}
+
 export interface PosTable {
+  guest_count: number | null;
+  opened_at: string | null;
+  requests: ServiceRequest[];
   id: number;
   table_code: string;
   capacity: number;

@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { Router } from 'express';
+import { Router, type Response } from 'express';
 import type { RowDataPacket } from 'mysql2';
 import type { Server } from 'socket.io';
-import { authenticate, requireRole, sessionUser, type AuthRequest } from '../middleware/auth.js';
+import { authenticate, requireRole, type AuthRequest } from '../middleware/auth.js';
+import { closeRequests, notifyTable, setGuests, updateRequest, verifyCashier, verifySession } from '../service.js';
 import { notifyStaff } from '../realtime.js';
 import {
   cents, lockTable, OrderError, tableRoom, transaction, unpaidStatuses, validMoney, withItems,
@@ -15,12 +16,6 @@ interface CheckoutInput {
   expectedTotal: number;
   method: 'CASH' | 'CARD' | 'LINE_PAY';
   amountPaid: number;
-}
-
-function verifySession(table: TableRow, token: unknown) {
-  if (table.session_token !== token) {
-    throw new OrderError(409, '本桌已換桌次，請重新確認');
-  }
 }
 
 function validateBill(orders: OrderRow[], input: CheckoutInput) {
@@ -50,7 +45,9 @@ export function createPosRouter(io: Server) {
   router.get('/pos/tables', async (_req, res) => {
     const tables = await transaction(async (connection) => {
       const [rows] = await connection.query<TableRow[]>(
-        'SELECT id, table_code, capacity, status, session_token, updated_at FROM dining_tables ORDER BY table_code'
+        `SELECT t.id, t.table_code, t.capacity, t.status, t.session_token, t.updated_at, v.guest_count, v.opened_at
+         FROM dining_tables t LEFT JOIN dining_visits v ON v.table_id = t.id AND v.session_token = t.session_token
+         ORDER BY t.table_code`
       );
       const [orders] = await connection.query<OrderRow[]>(
         `SELECT o.id, o.order_no, o.table_id, o.status, o.total_amount, o.note, o.created_at
@@ -58,18 +55,38 @@ export function createPosRouter(io: Server) {
          WHERE o.status IN (?) ORDER BY o.id`, [unpaidStatuses]
       );
       const details = await withItems(connection, orders);
+      const [requests] = await connection.query<RowDataPacket[]>(
+        `SELECT r.id, r.table_id, r.kind, r.note, r.status, r.created_at, r.accepted_at, u.display_name AS accepted_by_name
+         FROM service_requests r JOIN dining_tables t ON r.table_id = t.id AND r.session_token = t.session_token
+         LEFT JOIN users u ON u.id = r.accepted_by WHERE r.status IN ('PENDING','ACCEPTED') ORDER BY r.id`
+      );
       return rows.map((table) => {
         const current = details.filter((order) => order.table_id === table.id);
         return {
           ...table,
+          requests: requests.filter(request => request.table_id === table.id),
           unpaid_total: current.reduce((sum, order) => sum + cents(order.total_amount), 0) / 100,
           order_count: current.length,
-          ready_order_count: current.filter((order) => order.status === 'READY').length,
+          ready_order_count: current.filter(order => order.items.some(item => item.status === 'READY')).length,
           orders: current,
         };
       });
     }, 'read');
     res.json({ tables });
+  });
+
+  const visit = (opening: boolean) => async (req: AuthRequest, res: Response) => {
+    const table = await setGuests(req.staff!, Number(req.params.tableId), opening, req.body ?? {});
+    notifyTable(io, table);
+    res.json({ message: opening ? '已開桌' : '已更新用餐人數' });
+  };
+  router.post('/pos/tables/:tableId/open', visit(true));
+  router.patch('/pos/tables/:tableId/guests', visit(false));
+  router.patch('/pos/tables/:tableId/requests/:id', async (req: AuthRequest, res) => {
+    const table = await updateRequest(Number(req.params.tableId), Number(req.params.id),
+      req.body?.sessionToken, req.body?.status, req.staff!);
+    notifyTable(io, table);
+    res.json({ message: '服務進度已更新' });
   });
 
   router.post('/pos/tables/:tableId/checkout', async (req: AuthRequest, res) => {
@@ -86,10 +103,7 @@ export function createPosRouter(io: Server) {
 
     const { table, orders, receipt } = await transaction(async (connection) => {
       const table = await lockTable(connection, tableId);
-      const cashier = await sessionUser(staff.id, staff.user.id, 'CASHIER', connection);
-      if (!cashier) {
-        throw new OrderError(401, '收銀員已登出或登入已失效，請重新登入');
-      }
+      const cashier = await verifyCashier(connection, staff);
       verifySession(table, input.sessionToken);
       if (table.status !== 'OCCUPIED') {
         throw new OrderError(409, '桌況已變更或帳單已結清，請重新確認');
@@ -114,6 +128,7 @@ export function createPosRouter(io: Server) {
         'INSERT INTO payments (order_id, cashier_id, method, amount_due, amount_paid, change_given) VALUES ?',
         [payments]
       );
+      await closeRequests(connection, table, cashier.id);
       await connection.query("UPDATE dining_tables SET status = 'NEEDS_CLEANING' WHERE id = ?", [table.id]);
       const receipt = {
         items: (await withItems(connection, orders)).flatMap(order => order.items),
@@ -143,7 +158,7 @@ export function createPosRouter(io: Server) {
     res.json({ message: `${table.table_code} 桌結帳完成！`, receipt });
   });
 
-  router.post('/pos/tables/:tableId/clear', async (req, res) => {
+  router.post('/pos/tables/:tableId/clear', async (req: AuthRequest, res) => {
     const tableId = Number(req.params.tableId);
     if (!Number.isSafeInteger(tableId) || tableId <= 0 || typeof req.body?.sessionToken !== 'string') {
       throw new OrderError(400, '請提供正確的桌位與桌次');
@@ -151,6 +166,7 @@ export function createPosRouter(io: Server) {
 
     const { table, newToken } = await transaction(async (connection) => {
       const table = await lockTable(connection, tableId);
+      await verifyCashier(connection, req.staff!);
       verifySession(table, req.body.sessionToken);
       if (table.status === 'AVAILABLE') {
         throw new OrderError(409, '此桌已完成清桌');
@@ -164,7 +180,11 @@ export function createPosRouter(io: Server) {
         throw new OrderError(409, '此桌尚有未結帳訂單，請先完成結帳再清桌');
       }
 
+      await closeRequests(connection, table);
       const newToken = `tk-${table.table_code.toLowerCase()}-${randomBytes(12).toString('hex')}`;
+      await connection.query(
+        'UPDATE dining_visits SET closed_at = NOW() WHERE table_id = ? AND session_token = ?', [tableId, table.session_token]
+      );
       await connection.query(
         "UPDATE dining_tables SET status = 'AVAILABLE', session_token = ? WHERE id = ?",
         [newToken, table.id]

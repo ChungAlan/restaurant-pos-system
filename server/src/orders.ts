@@ -97,7 +97,7 @@ export async function withItems(connection: PoolConnection, orders: OrderRow[], 
   if (orders.length > 0) {
     const [items] = await connection.query<OrderLineRow[]>(
       `SELECT id, order_id, menu_item_id, station, item_name_snapshot, base_price_snapshot, unit_price_snapshot, quantity,
-              options_json, item_note, status, started_at, ready_at
+              options_json, item_note, status, started_at, ready_at, served_at
        FROM order_items WHERE order_id IN (?) ${station ? 'AND station = ?' : ''} ORDER BY id`,
       [orders.map((order) => order.id), ...(station ? [station] : [])]
     );

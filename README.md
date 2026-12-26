@@ -110,7 +110,7 @@ if (-not (Test-Path -LiteralPath server/.env)) {
 docker compose --env-file server/.env -f compose.dev.yml up -d --wait mysql
 ```
 
-這個指令沿用原本的 `restaurant-pos-system_mysql_data` 開發資料卷與 3306 連接埠。第一次使用空資料卷時，MySQL 會依序執行 [init.sql](server/sql/init.sql) 和 [seed.sql](server/sql/seed.sql)，建立 11 張資料表、3 個員工帳號、4 張餐桌、3 個分類、6 道餐點及 4 個客製群組。歷史訂單 `demo_history.sql` 不會自動匯入。
+這個指令沿用原本的 `restaurant-pos-system_mysql_data` 開發資料卷與 3306 連接埠。第一次使用空資料卷時，MySQL 會依序執行 [init.sql](server/sql/init.sql) 和 [seed.sql](server/sql/seed.sql)，建立 13 張資料表、3 個員工帳號、4 張餐桌、3 個分類、6 道餐點及 4 個客製群組。歷史訂單 `demo_history.sql` 不會自動匯入。
 
 **若已有舊資料卷**，Docker 會沿用原資料。更新程式後，先確認 `server/.env` 指向正確的資料庫，再於啟動 API 前執行一次結構更新。
 
@@ -255,6 +255,15 @@ try {
 | `PATCH /api/orders/:id/items/:itemId/status` | 傳入明細的 `expectedStatus` 和下一個 `status`。同一明細重複開工會回傳 409。 |
 | `PATCH /api/kitchen/menu/:id/availability` | 只接受 `soldOut` 布林值及 `expectedRevision` 品項版本。與老闆編輯同時操作時，過期版本回傳 409。 |
 
+## 外場待辦與桌邊服務
+
+1. 收銀員選擇桌位、輸入用餐人數並開桌。最多可登記該桌座位數。掃碼直接下第一筆單也會自動開桌，外場可在待辦補登人數。每個桌次只記錄一次人數。
+2. 用餐中可在手機按「呼叫服務員」，選加水、餐具、其他協助或結帳。按下即送出，同桌同類需求一次只保留一件待處理。外場接手前可以撤回，接手後由外場標記完成。帳務仍由收銀員核對收款。
+3. 外場待辦可篩選呼叫、送餐、桌務，等候五分鐘會標紅。每個待送品項包含數量與客製備註。按「送達」會送出一整行的份數。全單都備齊時可按「確認送餐」一次送完剩下的餐點。
+4. 任何一項已送達就不能取消整單。全部送達才可結帳，結帳自動結束待處理呼叫。清桌會更換桌次識別碼並中斷舊手機連線，新客人看不到前一桌紀錄。
+
+[外場整合測試](server/test/service.test.mjs)可用 `npm --prefix server run test:service` 單獨執行，包含兩台收銀機同時開桌、舊人數覆寫、呼叫重送、跨桌隔離、重複送餐和結帳檢查。
+
 ## 點餐與結帳規則
 
 本專案採用餐後整桌付款。每次加點都建立一張新訂單，同一桌次可以合併結帳。
@@ -262,7 +271,7 @@ try {
 | 操作 | 狀態變化 | 庫存與帳務 |
 | --- | --- | --- |
 | 顧客送單 | 建立 `PENDING` | 依送單當下的資料庫售價記錄明細。限量餐點扣庫存，任一品項售罄、停售或改價時整單不成立。 |
-| 廚房接單、完成製作 | `PENDING → PREPARING → READY` | 第一項開工時整單進入製作中，所有明細完成後才能通知外場送餐。 |
+| 廚房接單、完成製作 | `PENDING → PREPARING → READY` | 第一項開工時整單進入製作中，單一品項備妥即可由外場送餐，不必等待其他工作站。 |
 | 外場取消整單 | `PENDING` 或 `PREPARING` 轉為 `CANCELLED` | 只回補未開工明細已扣的限量庫存，已開工或備妥的份數視為耗用。取消單保留在顧客紀錄，不計入帳單。 |
 | 確認送餐 | `READY → SERVED` | 全桌未結訂單都已上菜後才能收款。 |
 | 外場合併結帳 | `SERVED → PAID` | 每張訂單只記一次付款，明細保留 `SERVED`。現金找零只記在第一筆付款，桌況改為待清潔。 |

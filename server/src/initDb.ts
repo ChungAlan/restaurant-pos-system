@@ -74,6 +74,12 @@ async function migrateSchema() {
   if (!present.has('order_items.ready_at')) {
     await connection.query('ALTER TABLE order_items ADD COLUMN ready_at TIMESTAMP(3) NULL');
   }
+  if (!present.has('order_items.served_at')) {
+    await connection.query('ALTER TABLE order_items ADD COLUMN served_at TIMESTAMP(3) NULL');
+  }
+  if (!present.has('order_items.served_by')) {
+    await connection.query('ALTER TABLE order_items ADD COLUMN served_by INT NULL');
+  }
   if (!present.has('payments.uq_payment_order')) {
     const [duplicates] = await connection.query<RowDataPacket[]>(
       'SELECT order_id FROM payments GROUP BY order_id HAVING COUNT(*) > 1 LIMIT 1'

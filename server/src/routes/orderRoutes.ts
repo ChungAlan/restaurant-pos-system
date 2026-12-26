@@ -4,6 +4,7 @@ import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/prom
 import type { Server } from 'socket.io';
 import { authenticate, requireRole, type AuthRequest } from '../middleware/auth.js';
 import { changeAvailability, changeStatus } from '../kitchen.js';
+import { notifyTable, openVisit, requestService, updateRequest } from '../service.js';
 import { notifyStaff, orderRooms } from '../realtime.js';
 import { readGroups, selectedChoices } from '../modifiers.js';
 import {
@@ -168,7 +169,9 @@ async function createOrder(input: OrderInput) {
         unit_price_snapshot, quantity, stock_deducted, options_json, item_note, station) VALUES ?`,
       [lines.map((line) => [insert.insertId, ...line])]
     );
-    await connection.query("UPDATE dining_tables SET status = 'OCCUPIED' WHERE id = ?", [table.id]);
+    if (table.status === 'AVAILABLE') {
+      await openVisit(connection, table);
+    }
     return { created: true, order: await readOrder(connection, insert.insertId, table.table_code) };
   });
 }
@@ -182,7 +185,9 @@ export function createOrderRouter(io: Server) {
     const token = req.get('X-Table-Session') ?? req.query.token;
     const session = await transaction(async (connection) => {
       const [tables] = await connection.query<TableRow[]>(
-        'SELECT id, table_code, capacity, status, session_token FROM dining_tables WHERE table_code = ?',
+        `SELECT t.id, t.table_code, t.capacity, t.status, t.session_token, v.guest_count
+         FROM dining_tables t LEFT JOIN dining_visits v ON v.table_id = t.id AND v.session_token = t.session_token
+         WHERE t.table_code = ?`,
         [tableCode]
       );
       const [table] = tables;
@@ -193,12 +198,32 @@ export function createOrderRouter(io: Server) {
         `SELECT id, order_no, table_id, status, total_amount, note, created_at FROM orders
          WHERE table_id = ? AND session_token = ? ORDER BY id DESC`, [table.id, token]
       );
+      const [requests] = await connection.query<RowDataPacket[]>(
+        `SELECT id, kind, note, status, created_at, accepted_at, finished_at FROM service_requests
+         WHERE table_id = ? AND session_token = ?
+         ORDER BY status IN ('PENDING','ACCEPTED') DESC, id DESC LIMIT 12`, [table.id, token]
+      );
       return {
-        table: { id: table.id, tableCode: table.table_code, capacity: table.capacity, status: table.status },
+        requests,
+        table: { id: table.id, tableCode: table.table_code, capacity: table.capacity, status: table.status, guestCount: table.guest_count },
         orders: await withItems(connection, orders),
       };
     }, 'read');
     res.json(session);
+  });
+
+  router.post('/tables/:tableCode/requests', async (req, res) => {
+    const { table, id, created } = await requestService(req.params.tableCode, req.body ?? {});
+    if (created) {
+      notifyTable(io, table);
+    }
+    res.status(created ? 201 : 200).json({ id });
+  });
+
+  router.post('/tables/:tableCode/requests/:id/cancel', async (req, res) => {
+    const table = await updateRequest(req.params.tableCode, Number(req.params.id), req.body?.sessionToken, 'CANCELLED');
+    notifyTable(io, table);
+    res.json({ message: '已撤回呼叫' });
   });
 
   router.post('/orders', async (req, res) => {
@@ -236,7 +261,9 @@ export function createOrderRouter(io: Server) {
          FROM orders o JOIN dining_tables t ON o.table_id = t.id AND o.session_token = t.session_token
          WHERE o.status IN ('PENDING', 'PREPARING', 'READY') ORDER BY o.created_at, o.id`
       );
-      return withItems(connection, rows, station);
+      const tickets = await withItems(connection, rows, station);
+      return tickets.map(order => ({ ...order, items: order.items.filter(item => item.status !== 'SERVED') }))
+        .filter(order => order.items.length);
     }, 'read');
     res.json({ orders });
   });
@@ -253,7 +280,7 @@ export function createOrderRouter(io: Server) {
     }
     res.json({ message: '狀態更新成功', ...payload });
   };
-  router.patch('/orders/:id/items/:itemId/status', authenticate, requireRole('KITCHEN'), updateStatus);
+  router.patch('/orders/:id/items/:itemId/status', authenticate, requireRole('KITCHEN', 'CASHIER'), updateStatus);
   router.patch('/orders/:id/status', authenticate, requireRole('KITCHEN', 'CASHIER'), updateStatus);
 
   return router;
