@@ -30,6 +30,7 @@ const ORDER_STATUS_LABEL: Record<string, { text: string; color: string }> = {
 };
 
 interface Attempt {
+  guestLabel?: string;
   requestId: string;
   cart: CartItem[];
   note: string;
@@ -84,6 +85,16 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
   const [requests, setRequests] = useState<ServiceRequest[]>([]);
   const [cart, setCart] = useState<CartItem[]>(pending?.cart ?? []);
   const [note, setNote] = useState(pending?.note ?? '');
+  const [guestLabel, setGuestLabel] = useState(pending?.guestLabel ?? '');
+  const [mineOnly, setMineOnly] = useState(false);
+  const [mine, setMine] = useState<number[]>(() => {
+    try {
+      const ids = JSON.parse(sessionStorage.getItem('mine:' + storageKey) ?? '[]');
+      return Array.isArray(ids) ? ids.filter(Number.isSafeInteger) : [];
+    } catch {
+      return [];
+    }
+  });
 
   const [activeTab, setActiveTab] = useState<'MENU' | 'ORDERS'>('MENU');
   const [isCartOpen, setIsCartOpen] = useState(!!pending);
@@ -282,13 +293,14 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
     }
     sending.current = true;
     setSubmitting(true);
-    const attempt = pending ?? { requestId: newRequestId(), cart, note };
+    const attempt = pending ?? { requestId: newRequestId(), cart, note, guestLabel };
     saveAttempt(storageKey, attempt);
     try {
       const { data } = await axios.post<{ message: string; order: OrderRecord }>('/api/orders', {
         tableCode,
         sessionToken: token,
         requestId: attempt.requestId,
+        guestLabel: attempt.guestLabel,
         note: attempt.note,
         items: attempt.cart.map((c) => ({
           menuItemId: c.menuItem.id,
@@ -302,6 +314,13 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
       saveAttempt(storageKey, null);
       setPending(null);
       setOrders((prev) => prev.some((o) => o.id === data.order.id) ? prev : [data.order, ...prev]);
+      const nextMine = [...new Set([...mine, data.order.id])];
+      setMine(nextMine);
+      try {
+        sessionStorage.setItem('mine:' + storageKey, JSON.stringify(nextMine));
+      } catch {
+        // 限制儲存的瀏覽器仍可在目前頁面篩選。
+      }
       setCart([]);
       setNote('');
       setIsCartOpen(false);
@@ -418,12 +437,14 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
       {activeTab === 'ORDERS' && (
         <main className="p-4 space-y-3">
           {!closed && orders.length > 0 && <p className="text-right text-sm font-bold text-orange-800">本桌未結帳 NT$ {balance}</p>}
+          {mine.length > 0 && orders.length > 1 && <button aria-pressed={mineOnly} onClick={() => setMineOnly(!mineOnly)}
+            className="rounded-full bg-slate-900 px-4 py-2 text-sm font-semibold text-white">{mineOnly ? '查看全桌' : '只看我的'}</button>}
           {orders.length === 0 ? (
             <div className="bg-white rounded-2xl p-8 text-center text-slate-400 border border-slate-200">
               目前尚未送出任何訂單，快去挑選想吃的餐點吧！
             </div>
           ) : (
-            orders.map((order) => {
+            orders.filter(order => !mineOnly || mine.includes(order.id)).map((order) => {
               const badge = ORDER_STATUS_LABEL[order.status] || {
                 text: order.status,
                 color: 'bg-slate-100 text-slate-700',
@@ -445,6 +466,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
                     </span>
                   </div>
 
+                  {order.guest_label && <p className="break-all text-sm font-bold">點餐人 · {order.guest_label}</p>}
                   <OrderLines items={order.items} />
 
                   {order.note && (
@@ -501,6 +523,8 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
               </button>
             </div>
 
+            <input aria-label="點餐人" placeholder="點餐人或座位（選填，同桌可見）" value={guestLabel} disabled={locked}
+              onChange={event => setGuestLabel(event.target.value)} maxLength={20} className="w-full rounded-xl border border-slate-200 p-3 text-sm" />
             <CartLines cart={cart} locked={locked} quantities={quantities} currentItems={currentItems}
               changed={changed} edit={line => setDetail({ id: line.menuItem.id, line })} change={changeQuantity} />
 

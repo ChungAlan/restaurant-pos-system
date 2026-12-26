@@ -6,7 +6,7 @@ import { preview } from 'vite';
 import { base, startServer } from '../../server/test/environment.mjs';
 import { testRoles } from './roles.mjs';
 
-test('正式建置的分頁載入與跨角色操作', { timeout: 180_000 }, async t => {
+test('正式建置的分頁載入與跨角色操作', { timeout: 360_000 }, async t => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const manifest = JSON.parse(await readFile(new URL('../dist/.vite/manifest.json', import.meta.url), 'utf8'));
   await startServer();

@@ -98,6 +98,9 @@ async function migrateSchema() {
   if (!present.has('order_items.stock_deducted')) {
     await connection.query('ALTER TABLE order_items ADD COLUMN stock_deducted BOOLEAN NULL');
   }
+  if (!present.has('orders.guest_label')) {
+    await connection.query('ALTER TABLE orders ADD COLUMN guest_label VARCHAR(20) NULL');
+  }
   if (!present.has('orders.request_id')) {
     await connection.query(
       'ALTER TABLE orders ADD COLUMN request_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL'

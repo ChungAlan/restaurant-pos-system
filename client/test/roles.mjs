@@ -237,5 +237,49 @@ async function exerciseRoles(t, browser, baseURL, manifest, credentials) {
   await t.test('分站接單、售完同步、跨桌彙總與全部備齊後出餐結帳', async () => {
     await kitchenWorkflow({ open, login });
   });
+  await t.test('兩支手機同桌點餐，外場移桌並換碼，廚房同步新桌號', async () => {
+    const pos = await open('/pos');
+    await login(pos, 'cashier');
+    await button(pos, /B1/).click();
+    await pos.getByLabel('用餐人數', { exact: true }).fill('2');
+    await button(pos, '開桌').click();
+    await button(pos, '更新人數').waitFor();
+    const link = await scanTable(pos, 'B1');
+    const first = await open(link, true);
+    const second = await open(link, true);
+    const kitchen = await open('/kitchen');
+    await login(kitchen, 'chef');
+    await visible(kitchen, '即時連線中');
+    for (const [phone, label, item] of [[first,'小明','松露薯條'],[second,'小美','莊園美式咖啡']]) {
+      await button(phone, '加入 ' + item).click();
+      await button(phone, /查看購物車/).click();
+      await phone.getByLabel('點餐人').fill(label);
+      await button(phone, '確認送出訂單').click();
+      await visible(phone, '點餐人 · ' + label);
+    }
+    await visible(first, '點餐人 · 小美');
+    await button(first, '只看我的').click();
+    assert.equal(await first.getByText('點餐人 · 小美').count(), 0);
+    await pos.getByText('移桌與併桌').click();
+    await pos.getByLabel('目標桌位').selectOption({ label: 'A2 · 空桌' });
+    pos.once('dialog', dialog => dialog.accept());
+    await button(pos, '確認移桌').click();
+    await visible(first, '無法進入點餐');
+    await visible(second, '無法進入點餐');
+    await button(pos, /A2/).click();
+    await kitchen.getByRole('heading', { name: 'A2', exact: true }).first().waitFor();
+    const newPhone = await open(await scanTable(pos, 'A2'), true);
+    await button(newPhone, /已點紀錄/).click();
+    await visible(newPhone, '本桌未結帳 NT$ 210');
+    for (const label of ['小明','小美']) {
+      const ticket = pos.getByText('點餐人 · ' + label);
+      await ticket.waitFor();
+      pos.once('dialog', dialog => dialog.accept());
+      await ticket.locator('..').getByRole('button', { name: '取消整單' }).click();
+      await ticket.waitFor({ state: 'hidden' });
+    }
+    await button(pos, /完成清桌/).click();
+    await visible(newPhone, '無法進入點餐');
+  });
   assert.deepEqual(errors, []);
 }

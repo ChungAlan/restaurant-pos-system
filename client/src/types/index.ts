@@ -76,6 +76,7 @@ export interface OrderItemRecord {
 }
 
 export interface OrderRecord {
+  guest_label: string | null;
   id: number;
   order_no: string;
   table_code?: string;

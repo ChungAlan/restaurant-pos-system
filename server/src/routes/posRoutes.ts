@@ -5,6 +5,7 @@ import type { Server } from 'socket.io';
 import { authenticate, requireRole, type AuthRequest } from '../middleware/auth.js';
 import { closeRequests, notifyTable, setGuests, updateRequest, verifyCashier, verifySession } from '../service.js';
 import { notifyStaff } from '../realtime.js';
+import { transfer } from '../transfer.js';
 import {
   cents, lockTable, OrderError, tableRoom, transaction, unpaidStatuses, validMoney, withItems,
   type OrderRow, type TableRow,
@@ -50,7 +51,7 @@ export function createPosRouter(io: Server) {
          ORDER BY t.table_code`
       );
       const [orders] = await connection.query<OrderRow[]>(
-        `SELECT o.id, o.order_no, o.table_id, o.status, o.total_amount, o.note, o.created_at
+        `SELECT o.id, o.order_no, o.table_id, o.status, o.total_amount, o.note, o.guest_label, o.created_at
          FROM orders o JOIN dining_tables t ON t.id = o.table_id AND t.session_token = o.session_token
          WHERE o.status IN (?) ORDER BY o.id`, [unpaidStatuses]
       );
@@ -82,6 +83,10 @@ export function createPosRouter(io: Server) {
   };
   router.post('/pos/tables/:tableId/open', visit(true));
   router.patch('/pos/tables/:tableId/guests', visit(false));
+  router.post('/pos/tables/:tableId/transfer', async (req: AuthRequest, res) => {
+    await transfer(io, req.staff!, Number(req.params.tableId), req.body ?? {});
+    res.json({ message: '桌位已更新，請出示目標桌的新點餐碼' });
+  });
   router.patch('/pos/tables/:tableId/requests/:id', async (req: AuthRequest, res) => {
     const table = await updateRequest(Number(req.params.tableId), Number(req.params.id),
       req.body?.sessionToken, req.body?.status, req.staff!);

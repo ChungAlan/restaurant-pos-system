@@ -21,6 +21,7 @@ interface OrderItemInput {
 }
 
 interface OrderInput {
+  guestLabel?: string;
   tableCode: string;
   sessionToken: string;
   requestId: string;
@@ -38,6 +39,9 @@ interface MenuItemRow extends RowDataPacket {
 }
 
 function validateOrder(input: OrderInput) {
+  if (input.guestLabel !== undefined && (typeof input.guestLabel !== 'string' || input.guestLabel.length > 20)) {
+    throw new OrderError(400, '點餐人稱呼最多 20 字');
+  }
   const { tableCode, sessionToken, requestId, items, note } = input;
   if (typeof tableCode !== 'string' || !tableCode || typeof sessionToken !== 'string' || !sessionToken ||
       typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(requestId) ||
@@ -71,13 +75,14 @@ function validateOrder(input: OrderInput) {
     // 沒有單品備註的舊訂單仍可用原本的識別碼重試。
     ...(item.note?.trim() ? [item.note.trim()] : []),
   ]);
-  const hash = createHash('sha256').update(JSON.stringify([note?.trim() || '', details])).digest('hex');
+  const label = input.guestLabel?.trim();
+  const hash = createHash('sha256').update(JSON.stringify([note?.trim() || '', details, ...(label ? [label] : [])])).digest('hex');
   return { quantities, hash };
 }
 
 async function readOrder(connection: PoolConnection, id: number, tableCode: string) {
   const [rows] = await connection.query<OrderRow[]>(
-    'SELECT id, order_no, table_id, status, total_amount, note, created_at FROM orders WHERE id = ?', [id]
+    'SELECT id, order_no, table_id, status, total_amount, note, guest_label, created_at FROM orders WHERE id = ?', [id]
   );
   const [order] = await withItems(connection, rows);
   if (!order) {
@@ -159,10 +164,10 @@ async function createOrder(input: OrderInput) {
     }
 
     const [insert] = await connection.query<ResultSetHeader>(
-      `INSERT INTO orders (order_no, table_id, session_token, request_id, request_hash, total_amount, note)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO orders (order_no, table_id, session_token, request_id, request_hash, total_amount, note, guest_label)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [`ORD-${randomBytes(10).toString('hex')}`, table.id, sessionToken, requestId, hash,
-        total / 100, note?.trim() || null]
+        total / 100, note?.trim() || null, input.guestLabel?.trim() || null]
     );
     await connection.query(
       `INSERT INTO order_items (order_id, menu_item_id, item_name_snapshot, base_price_snapshot,
@@ -195,7 +200,7 @@ export function createOrderRouter(io: Server) {
         throw new OrderError(403, '本桌已重置或 QR Code 無效，請重新掃描');
       }
       const [orders] = await connection.query<OrderRow[]>(
-        `SELECT id, order_no, table_id, status, total_amount, note, created_at FROM orders
+        `SELECT id, order_no, table_id, status, total_amount, note, guest_label, created_at FROM orders
          WHERE table_id = ? AND session_token = ? ORDER BY id DESC`, [table.id, token]
       );
       const [requests] = await connection.query<RowDataPacket[]>(
@@ -257,7 +262,7 @@ export function createOrderRouter(io: Server) {
     }
     const orders = await transaction(async (connection) => {
       const [rows] = await connection.query<OrderRow[]>(
-        `SELECT o.id, o.order_no, o.table_id, t.table_code, o.status, o.total_amount, o.note, o.created_at
+        `SELECT o.id, o.order_no, o.table_id, t.table_code, o.status, o.total_amount, o.note, o.guest_label, o.created_at
          FROM orders o JOIN dining_tables t ON o.table_id = t.id AND o.session_token = t.session_token
          WHERE o.status IN ('PENDING', 'PREPARING', 'READY') ORDER BY o.created_at, o.id`
       );

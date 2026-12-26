@@ -21,6 +21,7 @@ import {
 import { useStaff } from '../../lib/staff';
 import { useLatestRequest } from '../../lib/useLatestRequest';
 import TableQr from './TableQr';
+import TransferForm from './TransferForm';
 import FloorQueue, { VisitForm } from './FloorQueue';
 import type { CheckoutReceipt, OrderRecord, PosTable, TableStatus } from '../../types';
 
@@ -465,6 +466,8 @@ export default function PosCashierPage() {
                   <VisitForm key={[selectedTable.session_token, selectedTable.status, selectedTable.guest_count].join('-')}
                     table={selectedTable} update={updateFloor} busy={submitting} />
                 )}
+                {selectedTable.status === 'OCCUPIED' && <TransferForm key={selectedTable.session_token} table={selectedTable}
+                  tables={tables} busy={submitting} update={updateFloor} />}
                 {lastReceipt && lastReceipt.session === selectedTable.session_token && lastReceipt.tableCode === selectedTable.table_code && (
                   <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 space-y-2">
                     <div className="flex items-center gap-2 text-emerald-800 font-bold">
@@ -532,6 +535,7 @@ export default function PosCashierPage() {
                             key={order.id}
                             className="rounded-2xl border border-slate-200 p-3.5 space-y-2 bg-slate-50/70"
                           >
+                            {order.guest_label && <p className="break-all text-sm font-bold">點餐人 · {order.guest_label}</p>}
                             <div className="flex items-center justify-between">
                               <div className="flex items-center gap-2">
                                 <span className="break-all text-xs font-mono text-slate-500">

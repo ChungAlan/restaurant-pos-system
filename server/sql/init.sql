@@ -123,6 +123,7 @@ CREATE TABLE IF NOT EXISTS orders (
   session_token VARCHAR(64) NOT NULL COMMENT '同桌多次加點可依此合併結帳',
   request_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
   request_hash CHAR(64) CHARACTER SET ascii NULL,
+  guest_label VARCHAR(20) NULL,
   status ENUM('PENDING', 'PREPARING', 'READY', 'SERVED', 'PAID', 'CANCELLED') NOT NULL DEFAULT 'PENDING',
   total_amount DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
   note VARCHAR(255) NULL,

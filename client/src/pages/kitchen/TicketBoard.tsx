@@ -116,6 +116,7 @@ export default function TicketBoard({ orders, allowBatch, busy, failed, advance 
                       </div>
                       {status !== 'READY' && <WaitTime created={order.created_at} />}
                     </header>
+                    {order.guest_label && <p className="break-all text-sm text-sky-200">點餐人 · {order.guest_label}</p>}
                     <TicketNote note={order.note} />
                     {items.map(item => (
                       <div key={item.id} className="space-y-2 border-t border-slate-700 pt-3">
