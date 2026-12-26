@@ -5,18 +5,17 @@ import type { Server } from 'socket.io';
 import { authenticate, requireRole, type AuthRequest } from '../middleware/auth.js';
 import { closeRequests, notifyTable, setGuests, updateRequest, verifyCashier, verifySession } from '../service.js';
 import { notifyStaff } from '../realtime.js';
+import { priceBill, recordReceipt, registerFinance, type TenderInput } from '../finance.js';
 import { transfer } from '../transfer.js';
 import {
   cents, lockTable, OrderError, tableRoom, transaction, unpaidStatuses, validMoney, withItems,
   type OrderRow, type TableRow,
 } from '../orders.js';
 
-interface CheckoutInput {
+interface CheckoutInput extends TenderInput {
   sessionToken: string;
   orderIds: number[];
   expectedTotal: number;
-  method: 'CASH' | 'CARD' | 'LINE_PAY';
-  amountPaid: number;
 }
 
 function validateBill(orders: OrderRow[], input: CheckoutInput) {
@@ -29,19 +28,13 @@ function validateBill(orders: OrderRow[], input: CheckoutInput) {
   if (orders.some((order) => order.status !== 'SERVED')) {
     throw new OrderError(409, '尚有餐點未上菜，請完成送餐後再結帳');
   }
-  const paid = cents(input.amountPaid);
-  if (input.method !== 'CASH' && paid !== due) {
-    throw new OrderError(409, '付款金額與應付總額不符，請重新核對');
-  }
-  if (paid < due) {
-    throw new OrderError(400, `實收現金不足（應付 NT$ ${due / 100}）`);
-  }
-  return { due, change: paid - due };
+  return priceBill(due, input);
 }
 
 export function createPosRouter(io: Server) {
   const router = Router();
   router.use('/pos', authenticate, requireRole('CASHIER'));
+  registerFinance(router, io);
 
   router.get('/pos/tables', async (_req, res) => {
     const tables = await transaction(async (connection) => {
@@ -120,19 +113,10 @@ export function createPosRouter(io: Server) {
          WHERE table_id = ? AND session_token = ? AND status IN (?)
          ORDER BY id FOR UPDATE`, [table.id, table.session_token, unpaidStatuses]
       );
-      const { due, change } = validateBill(orders, input);
+      const { due, change, discount, tenders } = validateBill(orders, input);
       const ids = orders.map((order) => order.id);
       await connection.query("UPDATE orders SET status = 'PAID' WHERE id IN (?)", [ids]);
 
-      // 每單入帳一次，整桌的找零只記在第一筆，明細保留已送達的製餐狀態。
-      const payments = orders.map((order, i) => {
-        const extra = i === 0 ? change : 0;
-        return [order.id, cashier.id, input.method, order.total_amount, (cents(order.total_amount) + extra) / 100, extra / 100];
-      });
-      await connection.query(
-        'INSERT INTO payments (order_id, cashier_id, method, amount_due, amount_paid, change_given) VALUES ?',
-        [payments]
-      );
       await closeRequests(connection, table, cashier.id);
       await connection.query("UPDATE dining_tables SET status = 'NEEDS_CLEANING' WHERE id = ?", [table.id]);
       const receipt = {
@@ -140,13 +124,14 @@ export function createPosRouter(io: Server) {
         tableCode: table.table_code,
         cashier: { id: cashier.id, username: cashier.username, displayName: cashier.displayName },
         orderCount: orders.length,
-        method: input.method,
+        method: tenders[0]!.method, discount, tenders,
         totalDue: due / 100,
         amountPaid: input.amountPaid,
         changeGiven: change / 100,
         paidAt: new Date().toISOString(),
       };
-      return { table, orders, receipt };
+      const id = await recordReceipt(connection, cashier.id, orders, receipt);
+      return { table, orders, receipt: { ...receipt, id } };
     });
 
     for (const order of orders) {

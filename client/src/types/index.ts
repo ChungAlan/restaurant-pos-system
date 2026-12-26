@@ -115,6 +115,9 @@ export interface PosTable {
 }
 
 export interface CheckoutReceipt {
+  id: number;
+  discount: number;
+  tenders: { method: CheckoutReceipt['method']; amount: number }[];
   items: OrderItemRecord[];
   tableCode: string;
   cashier: { id: number; username: string; displayName: string };

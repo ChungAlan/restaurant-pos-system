@@ -1,5 +1,8 @@
 import OrderLines from '../../components/OrderLines';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import LoadBoundary from '../../components/LoadBoundary';
+import SplitBill, { type Split } from './SplitBill';
+import { paymentText } from '../../lib/payments';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
 import dayjs from 'dayjs';
@@ -24,6 +27,8 @@ import TableQr from './TableQr';
 import TransferForm from './TransferForm';
 import FloorQueue, { VisitForm } from './FloorQueue';
 import type { CheckoutReceipt, OrderRecord, PosTable, TableStatus } from '../../types';
+
+const FinancePanel = lazy(() => import('./FinancePanel'));
 
 const TABLE_STATUS_STYLE: Record<
   TableStatus,
@@ -73,6 +78,8 @@ export default function PosCashierPage() {
   const [payment, setPayment] = useState<{ key: string; method: CheckoutReceipt['method']; cash: string }>();
   const beginFetch = useLatestRequest();
   const [submitting, setSubmitting] = useState(false);
+  const [finance, setFinance] = useState(false);
+  const [splitKey, setSplitKey] = useState('');
   const [lastReceipt, setLastReceipt] = useState<(CheckoutReceipt & { session: string }) | null>(null);
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -237,12 +244,12 @@ export default function PosCashierPage() {
     }
   };
 
-  const handleCheckout = async () => {
-    if (!selectedTable || !canCheckout || !isCashValid || submitting) {
+  const handleCheckout = async (split?: Split) => {
+    if (!selectedTable || !canCheckout || (!split && !isCashValid) || submitting) {
       return;
     }
-    const summary = `${selectedTable.table_code} 桌，共 ${selectedTable.order_count} 筆，應付 NT$ ${unpaidTotal}`;
-    if (!window.confirm(`${summary}，確認以${PAYMENT_METHOD_LABEL[paymentMethod]}結帳？`)) {
+    const summary = `${selectedTable.table_code} 桌，共 ${selectedTable.order_count} 筆，應付 NT$ ${split?.amountPaid ?? unpaidTotal}`;
+    if (!window.confirm(`${summary}，確認以${split ? '分帳方式' : PAYMENT_METHOD_LABEL[paymentMethod]}結帳？`)) {
       return;
     }
     setSubmitting(true);
@@ -255,6 +262,7 @@ export default function PosCashierPage() {
           expectedTotal: unpaidTotal,
           method: paymentMethod,
           amountPaid: paymentMethod === 'CASH' ? parsedCash : unpaidTotal,
+          ...split,
         }
       );
       // 結帳回應已確認整桌結清。與收據一起更新，避免等待桌況同步時仍顯示舊帳或舊 QR。
@@ -295,6 +303,10 @@ export default function PosCashierPage() {
       setSubmitting(false);
     }
   };
+
+  if (finance) {
+    return <LoadBoundary label="交班與收據" className="p-8"><FinancePanel back={() => setFinance(false)} /></LoadBoundary>;
+  }
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col">
@@ -360,6 +372,7 @@ export default function PosCashierPage() {
             <RefreshCw className="w-3.5 h-3.5" />
             刷新
           </button>
+          <button disabled={submitting} className="rounded-xl bg-slate-900 px-3 py-2 text-white" onClick={() => setFinance(true)}>交班與收據</button>
           <button onClick={logout} className="rounded-xl px-3 py-2 bg-rose-50 text-rose-700 hover:bg-rose-100">
             登出
           </button>
@@ -485,11 +498,11 @@ export default function PosCashierPage() {
                       <div className="flex justify-between">
                         <span>付款方式</span>
                         <span className="font-semibold">
-                          {PAYMENT_METHOD_LABEL[lastReceipt.method]}
+                          {paymentText(lastReceipt)}
                         </span>
                       </div>
                       <div className="flex justify-between">
-                        <span>應付總額</span>
+                        <span>應付總額{lastReceipt.discount > 0 && `（折抵 ${lastReceipt.discount}）`}</span>
                         <span className="font-semibold">NT$ {lastReceipt.totalDue}</span>
                       </div>
                       <div className="flex justify-between">
@@ -596,7 +609,9 @@ export default function PosCashierPage() {
                       </span>
                     </div>
 
-                    {/* 付款方式選擇 */}
+                    <button disabled={!canCheckout || submitting} className="text-sm font-bold text-orange-800 disabled:hidden"
+                      onClick={() => setSplitKey(splitKey === key ? '' : key)}>{splitKey === key ? '返回一般收款' : '折抵與分帳'}</button>
+                    {splitKey === key ? <SplitBill key={key} total={unpaidTotal} busy={submitting || !canCheckout} pay={handleCheckout} /> : <>
                     <div className="grid grid-cols-3 gap-2">
                       {(
                         [
@@ -678,7 +693,7 @@ export default function PosCashierPage() {
                     )}
 
                     <button
-                      onClick={handleCheckout}
+                      onClick={() => handleCheckout()}
                       disabled={submitting || !canCheckout || !isCashValid}
                       className="w-full py-3.5 rounded-2xl bg-orange-500 hover:bg-orange-600 disabled:bg-slate-300 text-white font-bold text-base shadow-sm transition"
                     >
@@ -688,6 +703,7 @@ export default function PosCashierPage() {
                           ? '處理中...'
                           : `確認結帳（合併 ${selectedTable.order_count} 筆訂單）`}
                     </button>
+                    </>}
                   </div>
                 )}
 

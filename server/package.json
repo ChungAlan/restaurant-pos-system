@@ -8,7 +8,7 @@
     "db:init": "tsx src/initDb.ts",
     "db:migrate": "tsx src/initDb.ts --schema-only",
     "lint": "oxlint --deny-warnings src test",
-    "test": "node --import tsx --test --test-concurrency=2 test/orders.test.mjs test/analytics.test.mjs test/menu.test.mjs test/kitchen.test.mjs test/service.test.mjs test/tables.test.mjs",
+    "test": "node --import tsx --test --test-concurrency=2 test/orders.test.mjs test/analytics.test.mjs test/menu.test.mjs test/kitchen.test.mjs test/service.test.mjs test/tables.test.mjs test/finance.test.mjs",
     "test:service": "node --import tsx --test test/service.test.mjs",
     "test:kitchen": "node --import tsx --test test/kitchen.test.mjs",
     "test:menu": "node --import tsx --test test/menu.test.mjs",

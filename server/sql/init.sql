@@ -172,3 +172,40 @@ CREATE TABLE IF NOT EXISTS payments (
   UNIQUE KEY uq_payment_order (order_id),
   INDEX idx_payments_paid_at (paid_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS cashier_shifts (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  cashier_id INT NOT NULL,
+  opened_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  closed_at TIMESTAMP NULL,
+  opening DECIMAL(10,2) NOT NULL,
+  counted DECIMAL(12,2) NULL,
+  expected DECIMAL(12,2) NULL,
+  active_cashier INT GENERATED ALWAYS AS (IF(closed_at IS NULL, cashier_id, NULL)) STORED UNIQUE,
+  FOREIGN KEY (cashier_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS receipts (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  cashier_id INT NOT NULL,
+  shift_id INT NULL,
+  total_due DECIMAL(10,2) NOT NULL,
+  discount DECIMAL(10,2) NOT NULL,
+  net_cash DECIMAL(10,2) NOT NULL,
+  snapshot JSON NOT NULL,
+  paid_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  refunded_at TIMESTAMP NULL,
+  refund_reason VARCHAR(100) NULL,
+  FOREIGN KEY (cashier_id) REFERENCES users(id),
+  FOREIGN KEY (shift_id) REFERENCES cashier_shifts(id),
+  INDEX idx_cashier_receipts (cashier_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS receipt_orders (
+  order_id INT PRIMARY KEY,
+  receipt_id INT NOT NULL,
+  discount DECIMAL(10,2) NOT NULL,
+  tenders JSON NOT NULL,
+  FOREIGN KEY (order_id) REFERENCES orders(id),
+  FOREIGN KEY (receipt_id) REFERENCES receipts(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
