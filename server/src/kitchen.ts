@@ -1,4 +1,5 @@
 import { audit } from './audit.js';
+import { restoreIngredients } from './ingredients.js';
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { sessionUser, type StaffSession } from './middleware/auth.js';
 import { lockTable, OrderError, transaction, type OrderRow, type OrderStatus, type Station } from './orders.js';
@@ -126,6 +127,7 @@ export function changeStatus(staff: StaffSession, orderId: number, change: Chang
     }
     if (restocked) {
       await restoreStock(connection, orderId);
+      await restoreIngredients(connection, orderId, staff.user.id);
     }
     const time = status === 'PREPARING' ? ', started_at = NOW(3)' : status === 'READY' ? ', ready_at = NOW(3)' :
       status === 'SERVED' ? ', served_at = NOW(3), served_by = ?' : '';

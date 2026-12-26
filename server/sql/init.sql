@@ -220,3 +220,39 @@ CREATE TABLE IF NOT EXISTS receipt_orders (
   FOREIGN KEY (order_id) REFERENCES orders(id),
   FOREIGN KEY (receipt_id) REFERENCES receipts(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 採用每種原料自己的最小單位。配方變更不改寫歷史用量。
+CREATE TABLE IF NOT EXISTS ingredients (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(60) NOT NULL UNIQUE,
+  unit VARCHAR(8) NOT NULL,
+  stock BIGINT UNSIGNED NOT NULL,
+  threshold INT UNSIGNED NOT NULL,
+  unit_cost DECIMAL(10,2) NOT NULL,
+  revision INT UNSIGNED NOT NULL DEFAULT 1
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS recipes (
+  menu_item_id INT NOT NULL,
+  ingredient_id INT NOT NULL,
+  quantity INT UNSIGNED NOT NULL,
+  PRIMARY KEY (menu_item_id, ingredient_id),
+  FOREIGN KEY (menu_item_id) REFERENCES menu_items(id) ON DELETE CASCADE,
+  FOREIGN KEY (ingredient_id) REFERENCES ingredients(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS ingredient_movements (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  ingredient_id INT NOT NULL,
+  order_item_id INT NULL,
+  actor_id INT NULL,
+  kind ENUM('CREATE', 'ADJUST', 'CONSUME', 'RESTORE') NOT NULL,
+  delta BIGINT NOT NULL,
+  unit_cost DECIMAL(10,2) NOT NULL,
+  reason VARCHAR(100) NOT NULL,
+  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uq_item_movement (order_item_id, ingredient_id, kind),
+  FOREIGN KEY (ingredient_id) REFERENCES ingredients(id),
+  FOREIGN KEY (order_item_id) REFERENCES order_items(id),
+  FOREIGN KEY (actor_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

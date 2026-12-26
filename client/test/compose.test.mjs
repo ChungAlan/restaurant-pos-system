@@ -95,6 +95,12 @@ test('Docker Compose 的 Nginx、API 與 MySQL', { timeout: 900_000 }, async t =
     assert.equal(kpi.totalRevenue, 788);
     assert.equal(modifierRevenue, 48);
     assert.equal(reconciliation.mismatchCount, 0);
+    const inventory = await (await fetch(restarted + '/api/admin/inventory', {
+      headers: { Authorization: 'Bearer ' + token },
+    })).json();
+    assert.equal(inventory.ingredients[0].stock, 150);
+    assert.equal(inventory.recipes[0].quantity, 150);
+    assert.equal(inventory.movements[0].delta, 150);
     const { items } = await (await fetch(restarted + '/api/menu')).json();
     assert.equal(items.filter(item => item.name === '測試紅茶').length, 1);
     assert.equal(items.find(item => item.id === 1).stock, 19);

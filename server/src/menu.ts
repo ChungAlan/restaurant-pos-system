@@ -11,8 +11,13 @@ export function readMenu(admin = false) {
     );
     const [items] = await connection.query<RowDataPacket[]>(
       `SELECT m.id, m.category_id, m.name, m.description, m.price, m.stock, m.is_available,
+              ${admin ? '' : 's.capacity,'}
               m.image_url, m.tags, m.revision, m.station, m.kitchen_sold_out
        FROM menu_items m JOIN categories c ON c.id = m.category_id
+       ${admin ? '' : `LEFT JOIN (
+         SELECT r.menu_item_id, MIN(i.stock DIV r.quantity) AS capacity
+         FROM recipes r JOIN ingredients i ON i.id = r.ingredient_id GROUP BY r.menu_item_id
+       ) s ON s.menu_item_id = m.id`}
        ${admin ? '' : 'WHERE m.is_available = 1'}
        ORDER BY c.sort_order, c.id, m.id`
     );
@@ -20,8 +25,9 @@ export function readMenu(admin = false) {
     return {
       categories,
       groups,
-      items: items.map(item => ({
-        ...item, price: Number(item.price), tags: item.tags ?? [], groupIds: byItem.get(item.id) ?? [],
+      items: items.map(({ capacity, ...item }) => ({
+        ...item, stock: capacity == null ? item.stock : Math.min(item.stock ?? Infinity, Number(capacity)),
+        price: Number(item.price), tags: item.tags ?? [], groupIds: byItem.get(item.id) ?? [],
       })),
     };
   }, 'read');

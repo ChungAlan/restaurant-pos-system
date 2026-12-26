@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { Router, type Response } from 'express';
+import { consumeIngredients } from '../ingredients.js';
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import type { Server } from 'socket.io';
 import { authenticate, requireRole, type AuthRequest } from '../middleware/auth.js';
@@ -174,6 +175,7 @@ async function createOrder(input: OrderInput) {
         unit_price_snapshot, quantity, stock_deducted, options_json, item_note, station) VALUES ?`,
       [lines.map((line) => [insert.insertId, ...line])]
     );
+    await consumeIngredients(connection, insert.insertId);
     if (table.status === 'AVAILABLE') {
       await openVisit(connection, table);
     }
