@@ -5,6 +5,7 @@ import LoadBoundary from '../../components/LoadBoundary';
 const SalesChart = lazy(() => import('./SalesChart'));
 
 export interface AnalyticsData {
+  modifierRevenue: number;
   snapshot: string;
   period: { startDate: string; endDate: string; asOf: string; timeZone: string };
   reconciliation: { mismatchCount: number; itemDifference: number };
@@ -99,6 +100,7 @@ export default function SalesReport({ analytics }: { analytics: AnalyticsData })
           <p className="text-2xl font-extrabold text-slate-900">
             NT$ {money.format(kpi.totalRevenue)}
           </p>
+          <p className="text-xs font-medium text-indigo-700">含客製加價 NT$ {money.format(analytics.modifierRevenue)}</p>
         </div>
 
         <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-2">

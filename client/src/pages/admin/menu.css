@@ -1,0 +1,48 @@
+@reference "../../index.css";
+
+.catalog {
+  @apply text-sm text-slate-800;
+
+  .panel {
+    @apply min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5;
+  }
+  h2 {
+    @apply text-base font-bold text-slate-900;
+  }
+  label {
+    @apply block text-xs font-semibold text-slate-600;
+  }
+  label:has(input[type="checkbox"]) {
+    @apply flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 p-3;
+  }
+  label:has(input:checked) {
+    @apply border-indigo-300 bg-indigo-50 text-indigo-800;
+  }
+  label > :is(input:not([type="checkbox"]), textarea, select) {
+    @apply mt-1.5;
+  }
+  input:not([type="checkbox"]), select, textarea {
+    @apply block w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-normal text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100;
+  }
+  input[type="checkbox"] {
+    @apply size-4 shrink-0 accent-indigo-600;
+  }
+  .hint {
+    @apply text-xs leading-relaxed text-slate-500;
+  }
+  button {
+    @apply cursor-pointer text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .primary, .secondary, .danger {
+    @apply inline-flex min-h-9 items-center justify-center gap-1.5 rounded-xl px-3 py-2;
+  }
+  .primary {
+    @apply bg-indigo-600 text-white hover:bg-indigo-700;
+  }
+  .secondary {
+    @apply bg-white text-slate-700 ring-1 ring-slate-200 ring-inset hover:bg-slate-50;
+  }
+  .danger {
+    @apply bg-rose-50 text-rose-700 hover:bg-rose-100;
+  }
+}

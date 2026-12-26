@@ -31,10 +31,10 @@ async function seedEmptyDatabase() {
 }
 
 // CREATE TABLE IF NOT EXISTS 不會替舊資料卷補欄位。每次只執行尚未完成的新增操作。
-async function migrateOrders() {
+async function migrateSchema() {
   const [columns] = await connection.query<RowDataPacket[]>(
     `SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS
-     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('orders', 'order_items')`
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('orders', 'order_items', 'menu_items', 'users')`
   );
   const [indexes] = await connection.query<RowDataPacket[]>(
     `SELECT TABLE_NAME, INDEX_NAME FROM information_schema.STATISTICS
@@ -45,6 +45,44 @@ async function migrateOrders() {
     ...indexes.map((row) => `${row.TABLE_NAME}.${row.INDEX_NAME}`),
   ]);
 
+  if (!present.has('users.revision')) {
+    await connection.query('ALTER TABLE users ADD COLUMN revision INT UNSIGNED NOT NULL DEFAULT 1');
+  }
+  if (!present.has('menu_items.tags')) {
+    await connection.query('ALTER TABLE menu_items ADD COLUMN tags JSON NULL');
+  }
+  if (!present.has('menu_items.revision')) {
+    await connection.query('ALTER TABLE menu_items ADD COLUMN revision INT UNSIGNED NOT NULL DEFAULT 1');
+  }
+  if (!present.has('menu_items.kitchen_sold_out')) {
+    await connection.query('ALTER TABLE menu_items ADD COLUMN kitchen_sold_out BOOLEAN NOT NULL DEFAULT 0');
+  }
+  if (!present.has('menu_items.station')) {
+    await connection.query("ALTER TABLE menu_items ADD COLUMN station ENUM('HOT','FRY','DRINK') NOT NULL DEFAULT 'HOT'");
+    await connection.query(
+      `UPDATE menu_items m JOIN categories c ON m.category_id = c.id
+       SET m.station = CASE WHEN c.name = '飲品' THEN 'DRINK'
+         WHEN m.name IN ('經典日式唐揚雞定食', '松露薯條') THEN 'FRY' ELSE 'HOT' END`
+    );
+  }
+  if (!present.has('order_items.station')) {
+    await connection.query("ALTER TABLE order_items ADD COLUMN station ENUM('HOT','FRY','DRINK') NOT NULL DEFAULT 'HOT'");
+    await connection.query(
+      'UPDATE order_items i JOIN menu_items m ON i.menu_item_id = m.id SET i.station = m.station'
+    );
+  }
+  if (!present.has('order_items.started_at')) {
+    await connection.query('ALTER TABLE order_items ADD COLUMN started_at TIMESTAMP(3) NULL');
+  }
+  if (!present.has('order_items.ready_at')) {
+    await connection.query('ALTER TABLE order_items ADD COLUMN ready_at TIMESTAMP(3) NULL');
+  }
+  if (!present.has('order_items.served_at')) {
+    await connection.query('ALTER TABLE order_items ADD COLUMN served_at TIMESTAMP(3) NULL');
+  }
+  if (!present.has('order_items.served_by')) {
+    await connection.query('ALTER TABLE order_items ADD COLUMN served_by INT NULL');
+  }
   if (!present.has('payments.uq_payment_order')) {
     const [duplicates] = await connection.query<RowDataPacket[]>(
       'SELECT order_id FROM payments GROUP BY order_id HAVING COUNT(*) > 1 LIMIT 1'
@@ -54,8 +92,17 @@ async function migrateOrders() {
     }
     await connection.query('ALTER TABLE payments ADD UNIQUE KEY uq_payment_order (order_id)');
   }
+  if (!present.has('order_items.base_price_snapshot')) {
+    await connection.query('ALTER TABLE order_items ADD COLUMN base_price_snapshot DECIMAL(10, 2) NULL');
+  }
+  if (!present.has('order_items.item_note')) {
+    await connection.query('ALTER TABLE order_items ADD COLUMN item_note VARCHAR(255) NULL');
+  }
   if (!present.has('order_items.stock_deducted')) {
     await connection.query('ALTER TABLE order_items ADD COLUMN stock_deducted BOOLEAN NULL');
+  }
+  if (!present.has('orders.guest_label')) {
+    await connection.query('ALTER TABLE orders ADD COLUMN guest_label VARCHAR(20) NULL');
   }
   if (!present.has('orders.request_id')) {
     await connection.query(
@@ -92,7 +139,7 @@ async function migrateDemoAccess() {
 
 try {
   await runSql('init.sql');
-  await migrateOrders();
+  await migrateSchema();
   await migrateDemoAccess();
   if (process.argv.includes('--bootstrap')) {
     // 容器啟動時只在空資料庫建立展示資料，重啟不補回曾移除的帳號或餐點。

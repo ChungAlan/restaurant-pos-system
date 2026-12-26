@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import OrderLines from '../../components/OrderLines';
+import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import LoadBoundary from '../../components/LoadBoundary';
+import SplitBill, { type Split } from './SplitBill';
+import { paymentText } from '../../lib/payments';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
 import dayjs from 'dayjs';
@@ -20,7 +24,11 @@ import {
 import { useStaff } from '../../lib/staff';
 import { useLatestRequest } from '../../lib/useLatestRequest';
 import TableQr from './TableQr';
+import TransferForm from './TransferForm';
+import FloorQueue, { VisitForm } from './FloorQueue';
 import type { CheckoutReceipt, OrderRecord, PosTable, TableStatus } from '../../types';
+
+const FinancePanel = lazy(() => import('./FinancePanel'));
 
 const TABLE_STATUS_STYLE: Record<
   TableStatus,
@@ -70,6 +78,8 @@ export default function PosCashierPage() {
   const [payment, setPayment] = useState<{ key: string; method: CheckoutReceipt['method']; cash: string }>();
   const beginFetch = useLatestRequest();
   const [submitting, setSubmitting] = useState(false);
+  const [finance, setFinance] = useState(false);
+  const [splitKey, setSplitKey] = useState('');
   const [lastReceipt, setLastReceipt] = useState<(CheckoutReceipt & { session: string }) | null>(null);
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -139,6 +149,9 @@ export default function PosCashierPage() {
     socket.on('table_updated', handleRealtimeRefresh);
 
     socket.on('connect_error', handleRealtimeRefresh);
+    if (socket.connected) {
+      socket.emit('join_room', 'pos', fetchTables);
+    }
 
     return () => {
       socket.off('connect', handleConnect);
@@ -186,19 +199,42 @@ export default function PosCashierPage() {
     setLastReceipt(null);
   };
 
+  async function updateFloor(url: string, data: object, post = false) {
+    if (submitting) {
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const result = await api.request({ method: post ? 'POST' : 'PATCH', url, data, timeout: 10000 });
+      showToast(result.data.message);
+    } catch (error) {
+      showToast(axios.isAxiosError(error) && error.response?.data?.message || '尚未收到確認，請核對最新進度');
+    } finally {
+      await fetchTables();
+      setSubmitting(false);
+    }
+  }
+
   const handleOrderAction = async (order: OrderRecord, status: 'SERVED' | 'CANCELLED') => {
     if (submitting) {
       return;
     }
+    const pending = order.items.filter(item => item.status === 'PENDING');
     if (status === 'CANCELLED') {
-      const warning = order.status === 'PENDING' ? '未開工的限量品項將回補庫存。' : '餐點已開始製作，不會回補庫存。';
+      const count = pending.reduce((sum, item) => sum + item.quantity, 0);
+      const warning = count
+        ? `尚有 ${count} 份未開工，僅回補其中的限量品項。已開工品項不回補。`
+        : '餐點已開始製作，不會回補庫存。';
       if (!window.confirm(`確定取消 ${order.order_no} 整筆訂單？${warning}`)) {
         return;
       }
     }
     setSubmitting(true);
     try {
-      await api.patch(`/api/orders/${order.id}/status`, { status, expectedStatus: order.status });
+      await api.patch(`/api/orders/${order.id}/status`, {
+        status, expectedStatus: order.status,
+        expectedPendingIds: status === 'CANCELLED' ? pending.map(item => item.id) : undefined,
+      });
       showToast(status === 'SERVED' ? '已標記為上菜完成' : '已取消訂單');
     } catch (err) {
       showToast(axios.isAxiosError(err) && err.response?.data?.message || '請核對最新訂單狀態');
@@ -208,12 +244,12 @@ export default function PosCashierPage() {
     }
   };
 
-  const handleCheckout = async () => {
-    if (!selectedTable || !canCheckout || !isCashValid || submitting) {
+  const handleCheckout = async (split?: Split) => {
+    if (!selectedTable || !canCheckout || (!split && !isCashValid) || submitting) {
       return;
     }
-    const summary = `${selectedTable.table_code} 桌，共 ${selectedTable.order_count} 筆，應付 NT$ ${unpaidTotal}`;
-    if (!window.confirm(`${summary}，確認以${PAYMENT_METHOD_LABEL[paymentMethod]}結帳？`)) {
+    const summary = `${selectedTable.table_code} 桌，共 ${selectedTable.order_count} 筆，應付 NT$ ${split?.amountPaid ?? unpaidTotal}`;
+    if (!window.confirm(`${summary}，確認以${split ? '分帳方式' : PAYMENT_METHOD_LABEL[paymentMethod]}結帳？`)) {
       return;
     }
     setSubmitting(true);
@@ -226,8 +262,18 @@ export default function PosCashierPage() {
           expectedTotal: unpaidTotal,
           method: paymentMethod,
           amountPaid: paymentMethod === 'CASH' ? parsedCash : unpaidTotal,
+          ...split,
         }
       );
+      // 結帳回應已確認整桌結清。與收據一起更新，避免等待桌況同步時仍顯示舊帳或舊 QR。
+      setTables(current => current.map(table => {
+        if (table.id !== selectedTable.id || table.session_token !== selectedTable.session_token) {
+          return table;
+        }
+        return {
+          ...table, status: 'NEEDS_CLEANING', orders: [], requests: [], unpaid_total: 0, order_count: 0, ready_order_count: 0,
+        };
+      }));
       setLastReceipt({ ...res.data.receipt, session: selectedTable.session_token });
       showToast(res.data.message);
     } catch (err) {
@@ -257,6 +303,10 @@ export default function PosCashierPage() {
       setSubmitting(false);
     }
   };
+
+  if (finance) {
+    return <LoadBoundary label="交班與收據" className="p-8"><FinancePanel back={() => setFinance(false)} /></LoadBoundary>;
+  }
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col">
@@ -322,6 +372,7 @@ export default function PosCashierPage() {
             <RefreshCw className="w-3.5 h-3.5" />
             刷新
           </button>
+          <button disabled={submitting} className="rounded-xl bg-slate-900 px-3 py-2 text-white" onClick={() => setFinance(true)}>交班與收據</button>
           <button onClick={logout} className="rounded-xl px-3 py-2 bg-rose-50 text-rose-700 hover:bg-rose-100">
             登出
           </button>
@@ -329,9 +380,9 @@ export default function PosCashierPage() {
       </header>
 
       {/* 主內容：左側桌位圖 + 右側結帳與操作面板 */}
-      <main className="flex-1 p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 max-w-7xl w-full mx-auto">
+      <main className="flex-1 p-3 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-5 max-w-7xl w-full mx-auto">
         {/* 左側：視覺化桌位圖 */}
-        <section className="lg:col-span-7 space-y-4">
+        <section className="min-w-0 lg:col-span-7 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-bold text-slate-800">店內桌位平面圖</h2>
             <span className="text-xs text-slate-500">點擊桌位即可查看明細、結帳或清桌</span>
@@ -347,7 +398,7 @@ export default function PosCashierPage() {
                   key={table.id}
                   disabled={submitting}
                   onClick={() => handleSelectTable(table)}
-                  className={`text-left rounded-3xl border-2 p-5 transition relative shadow-xs ${
+                  className={`text-left rounded-3xl border-2 p-3 sm:p-5 transition relative shadow-xs ${
                     style.card
                   } ${isSelected ? 'ring-4 ring-orange-400/40 border-orange-500!' : ''}`}
                 >
@@ -359,14 +410,14 @@ export default function PosCashierPage() {
                     </span>
                   )}
 
-                  <div className="flex items-start justify-between mb-4">
+                  <div className="flex flex-wrap items-start justify-between mb-3 gap-1">
                     <div>
                       <span className="text-3xl font-extrabold text-slate-900">
                         {table.table_code}
                       </span>
                       <div className="flex items-center gap-1 text-xs text-slate-500 mt-1">
                         <Users className="w-3.5 h-3.5" />
-                        <span>{table.capacity} 人座</span>
+                        <span>{table.guest_count ? table.guest_count + ' / ' : ''}{table.capacity} 人座</span>
                       </div>
                     </div>
                     <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${style.badge}`}>
@@ -374,7 +425,8 @@ export default function PosCashierPage() {
                     </span>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-200/80 flex items-end justify-between">
+                  {table.requests.length > 0 && <p className="mb-2 text-xs font-bold text-rose-700">服務需求 {table.requests.length} 件</p>}
+                  <div className="pt-3 border-t border-slate-200/80 flex flex-wrap items-end justify-between">
                     <div>
                       <p className="text-xs text-slate-500">未結訂單數</p>
                       <p className="text-sm font-bold text-slate-800">{table.order_count} 筆</p>
@@ -390,10 +442,13 @@ export default function PosCashierPage() {
               );
             })}
           </div>
+          <FloorQueue tables={tables} busy={submitting} update={updateFloor} select={table => {
+            handleSelectTable(table);
+            document.getElementById('table-detail')?.scrollIntoView({ block: 'nearest' });
+          }} />
         </section>
 
-        {/* 右側：收銀結帳與桌位詳情面板 */}
-        <section className="lg:col-span-5">
+        <section id="table-detail" className="min-w-0 lg:col-span-5">
           {!selectedTable ? (
             <div className="bg-white rounded-3xl border border-slate-200 p-10 text-center text-slate-400">
               請從左側選擇任一桌位
@@ -420,12 +475,20 @@ export default function PosCashierPage() {
               </div>
 
               <div className="p-5 space-y-5">
-                {/* 剛完成結帳的收據回執 */}
+                {selectedTable.status !== 'NEEDS_CLEANING' && (
+                  <VisitForm key={[selectedTable.session_token, selectedTable.status, selectedTable.guest_count].join('-')}
+                    table={selectedTable} update={updateFloor} busy={submitting} />
+                )}
+                {selectedTable.status === 'OCCUPIED' && <TransferForm key={selectedTable.session_token} table={selectedTable}
+                  tables={tables} busy={submitting} update={updateFloor} />}
                 {lastReceipt && lastReceipt.session === selectedTable.session_token && lastReceipt.tableCode === selectedTable.table_code && (
                   <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 space-y-2">
                     <div className="flex items-center gap-2 text-emerald-800 font-bold">
                       <CheckCircle2 className="w-5 h-5" />
                       <span>結帳完成收據（合併 {lastReceipt.orderCount} 筆訂單）</span>
+                    </div>
+                    <div className="border-y border-emerald-200 py-3">
+                      <OrderLines items={lastReceipt.items} />
                     </div>
                     <div className="text-sm text-emerald-900 space-y-1">
                       <div className="flex justify-between">
@@ -435,11 +498,11 @@ export default function PosCashierPage() {
                       <div className="flex justify-between">
                         <span>付款方式</span>
                         <span className="font-semibold">
-                          {PAYMENT_METHOD_LABEL[lastReceipt.method]}
+                          {paymentText(lastReceipt)}
                         </span>
                       </div>
                       <div className="flex justify-between">
-                        <span>應付總額</span>
+                        <span>應付總額{lastReceipt.discount > 0 && `（折抵 ${lastReceipt.discount}）`}</span>
                         <span className="font-semibold">NT$ {lastReceipt.totalDue}</span>
                       </div>
                       <div className="flex justify-between">
@@ -470,7 +533,7 @@ export default function PosCashierPage() {
                       {selectedTable.status === 'NEEDS_CLEANING'
                         ? '本桌帳單皆已結清，請點擊下方按鈕完成清桌並重置 QR Code。'
                         : selectedTable.status === 'OCCUPIED'
-                            ? '本桌訂單已全部取消，可以重新點餐或直接清桌。'
+                            ? '本桌目前沒有未結訂單，可繼續點餐或結束用餐。'
                             : '此桌目前沒有進行中的訂單。'}
                     </div>
                   ) : (
@@ -485,6 +548,7 @@ export default function PosCashierPage() {
                             key={order.id}
                             className="rounded-2xl border border-slate-200 p-3.5 space-y-2 bg-slate-50/70"
                           >
+                            {order.guest_label && <p className="break-all text-sm font-bold">點餐人 · {order.guest_label}</p>}
                             <div className="flex items-center justify-between">
                               <div className="flex items-center gap-2">
                                 <span className="break-all text-xs font-mono text-slate-500">
@@ -500,7 +564,7 @@ export default function PosCashierPage() {
                                 >
                                   {badge.text}
                                 </span>
-                                {(order.status === 'PENDING' || order.status === 'PREPARING') && (
+                                {(order.status === 'PENDING' || order.status === 'PREPARING') && !order.items.some(item => item.status === 'SERVED') && (
                                   <button
                                     disabled={submitting}
                                     onClick={() => handleOrderAction(order, 'CANCELLED')}
@@ -521,21 +585,7 @@ export default function PosCashierPage() {
                               </div>
                             </div>
 
-                            <ul className="space-y-1 text-sm">
-                              {order.items.map((item, idx) => (
-                                <li
-                                  key={item.id ?? idx}
-                                  className="flex justify-between text-slate-700"
-                                >
-                                  <span>
-                                    {item.item_name_snapshot} × {item.quantity}
-                                  </span>
-                                  <span className="font-medium">
-                                    NT$ {Math.round(Number(item.unit_price_snapshot) * 100) * item.quantity / 100}
-                                  </span>
-                                </li>
-                              ))}
-                            </ul>
+                            <OrderLines items={order.items} />
 
                             {order.note && (
                               <p className="text-xs text-amber-700 bg-amber-50 px-2 py-1 rounded">
@@ -559,7 +609,9 @@ export default function PosCashierPage() {
                       </span>
                     </div>
 
-                    {/* 付款方式選擇 */}
+                    <button disabled={!canCheckout || submitting} className="text-sm font-bold text-orange-800 disabled:hidden"
+                      onClick={() => setSplitKey(splitKey === key ? '' : key)}>{splitKey === key ? '返回一般收款' : '折抵與分帳'}</button>
+                    {splitKey === key ? <SplitBill key={key} total={unpaidTotal} busy={submitting || !canCheckout} pay={handleCheckout} /> : <>
                     <div className="grid grid-cols-3 gap-2">
                       {(
                         [
@@ -641,7 +693,7 @@ export default function PosCashierPage() {
                     )}
 
                     <button
-                      onClick={handleCheckout}
+                      onClick={() => handleCheckout()}
                       disabled={submitting || !canCheckout || !isCashValid}
                       className="w-full py-3.5 rounded-2xl bg-orange-500 hover:bg-orange-600 disabled:bg-slate-300 text-white font-bold text-base shadow-sm transition"
                     >
@@ -651,6 +703,7 @@ export default function PosCashierPage() {
                           ? '處理中...'
                           : `確認結帳（合併 ${selectedTable.order_count} 筆訂單）`}
                     </button>
+                    </>}
                   </div>
                 )}
 

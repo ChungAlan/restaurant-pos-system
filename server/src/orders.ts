@@ -5,6 +5,12 @@ export type OrderStatus = 'PENDING' | 'PREPARING' | 'READY' | 'SERVED' | 'PAID' 
 export const unpaidStatuses = ['PENDING', 'PREPARING', 'READY', 'SERVED'] satisfies OrderStatus[];
 export const maxAmountCents = 9_999_999_999; // DECIMAL(10, 2)
 
+export const stations = ['HOT', 'FRY', 'DRINK'] as const;
+export type Station = typeof stations[number];
+export function isStation(value: unknown): value is Station {
+  return stations.some(station => station === value);
+}
+
 export interface TableRow extends RowDataPacket {
   id: number;
   table_code: string;
@@ -81,12 +87,19 @@ export function cents(amount: number | string) {
   return Math.round(Number(amount) * 100);
 }
 
-export async function withItems(connection: PoolConnection, orders: OrderRow[]) {
-  const byOrder = new Map<number, RowDataPacket[]>();
+interface OrderLineRow extends RowDataPacket {
+  order_id: number;
+  station: Station;
+}
+
+export async function withItems(connection: PoolConnection, orders: OrderRow[], station?: Station) {
+  const byOrder = new Map<number, OrderLineRow[]>();
   if (orders.length > 0) {
-    const [items] = await connection.query<RowDataPacket[]>(
-      `SELECT id, order_id, item_name_snapshot, unit_price_snapshot, quantity, options_json, status
-       FROM order_items WHERE order_id IN (?) ORDER BY id`, [orders.map((order) => order.id)]
+    const [items] = await connection.query<OrderLineRow[]>(
+      `SELECT id, order_id, menu_item_id, station, item_name_snapshot, base_price_snapshot, unit_price_snapshot, quantity,
+              options_json, item_note, status, started_at, ready_at, served_at
+       FROM order_items WHERE order_id IN (?) ${station ? 'AND station = ?' : ''} ORDER BY id`,
+      [orders.map((order) => order.id), ...(station ? [station] : [])]
     );
     for (const item of items) {
       const list = byOrder.get(item.order_id) ?? [];
@@ -94,7 +107,7 @@ export async function withItems(connection: PoolConnection, orders: OrderRow[]) 
       byOrder.set(item.order_id, list);
     }
   }
-  return orders.map((order) => ({
+  return orders.filter(order => !station || byOrder.has(order.id)).map((order) => ({
     ...order,
     total_amount: Number(order.total_amount),
     items: byOrder.get(order.id) ?? [],

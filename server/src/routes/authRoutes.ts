@@ -11,6 +11,7 @@ import {
 interface UserRow extends RowDataPacket, AuthUser {
   password_hash: string;
   is_active: number;
+  revision: number;
 }
 
 const cookieOptions = {
@@ -39,7 +40,7 @@ export function createAuthRouter(io: Server) {
     }
 
     const [rows] = await pool.query<UserRow[]>(
-      `SELECT id, username, password_hash, display_name AS displayName, role, is_active
+      `SELECT id, username, password_hash, display_name AS displayName, role, is_active, revision
        FROM users WHERE username = ?`, [username.trim()]
     );
     const [row] = rows;
@@ -62,7 +63,12 @@ export function createAuthRouter(io: Server) {
         await revoke(previous.id);
       }
     }
-    const { token, id } = await issueSession(user);
+    const session = await issueSession(user, row.revision);
+    if (!session) {
+      res.status(401).json({ message: '帳號已變更，請重新登入' });
+      return;
+    }
+    const { token, id } = session;
     if (portal !== undefined) {
       res.cookie(cookieName(user.role), token, { ...cookieOptions, maxAge: sessionSeconds * 1000 });
       res.json({ user, sessionId: id });

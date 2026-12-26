@@ -2,13 +2,23 @@ import type { RowDataPacket } from 'mysql2/promise';
 import type { Server, Socket } from 'socket.io';
 import { pool } from './db.js';
 import { isRole, readStaffCookie, sessionRoom, verifyStaff, type StaffSession } from './middleware/auth.js';
-import { tableRoom } from './orders.js';
+import { stations, tableRoom, type Station } from './orders.js';
 
-type StaffRoom = 'pos' | 'kitchen' | 'reports';
+type StaffRoom = 'pos' | 'kitchen' | 'reports' | `kitchen:${Station}`;
 
-function mayJoin(staff: StaffSession, room: unknown) {
+const kitchenRooms = new Set(['kitchen', ...stations.map(station => 'kitchen:' + station)]);
+
+export function orderRooms(items: { station: Station }[]): StaffRoom[] {
+  const rooms = new Set<StaffRoom>(['kitchen', 'pos']);
+  for (const item of items) {
+    rooms.add(`kitchen:${item.station}`);
+  }
+  return [...rooms];
+}
+
+function mayJoin(staff: StaffSession, room: string) {
   return (room === 'pos' && staff.user.role === 'CASHIER') ||
-    (room === 'kitchen' && staff.user.role === 'KITCHEN');
+    (kitchenRooms.has(room) && staff.user.role === 'KITCHEN');
 }
 
 async function authenticateSocket(socket: Socket) {
@@ -73,6 +83,12 @@ export function registerRealtime(io: Server) {
     socket.on('join_room', async (room: unknown, acknowledge) => {
       const allowed = !!staff && typeof room === 'string' && mayJoin(staff, room);
       if (allowed) {
+        // 工作站是同一個廚房帳號的互斥看板，換站保留登入連線。
+        for (const current of socket.rooms) {
+          if (current !== room && kitchenRooms.has(current)) {
+            void socket.leave(current);
+          }
+        }
         await socket.join(room);
       }
       if (typeof acknowledge === 'function') {
@@ -108,7 +124,10 @@ export async function notifyStaff(io: Server, rooms: StaffRoom[], event: string,
         socket.disconnect(true);
         continue;
       }
-      socket.emit(event, payload);
+      const room = rooms.find(candidate => socket.rooms.has(candidate));
+      if (room) {
+        socket.emit(event, typeof payload === 'function' ? payload(room) : payload);
+      }
     }
   } catch (error) {
     // 資料庫交易已提交。通知失敗時由重連或手動刷新同步，不讓前端重做寫入。

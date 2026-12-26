@@ -15,11 +15,14 @@ interface Sale extends RowDataPacket {
   username: string | null;
   display_name: string | null;
   method: Method;
+  tenders: Array<{ method: Method; amount: number }> | null;
+  discount: string;
   amount_due: string;
   amount_paid: string;
   change_given: string;
   order_amount: string;
   items_amount: string;
+  base_amount: string;
   quantity: string;
 }
 
@@ -34,11 +37,11 @@ export function parseDays(raw: unknown) {
 }
 
 // MySQL TIMESTAMP 以秒儲存。所有分組、顯示與匯出都用餐廳的台灣時間。
-function taipeiTime(seconds: number) {
+export function taipeiTime(seconds: number) {
   return new Date((Number(seconds) + taipeiOffset) * 1000).toISOString().slice(0, 19).replace('T', ' ');
 }
 
-async function reportRange(connection: PoolConnection, days: number) {
+export async function reportRange(connection: PoolConnection, days: number) {
   const [clock] = await connection.query<RowDataPacket[]>('SELECT UNIX_TIMESTAMP() AS now_seconds');
   const now = Number(clock[0]!.now_seconds);
   const today = Math.floor((now + taipeiOffset) / daySeconds) * daySeconds - taipeiOffset;
@@ -48,7 +51,10 @@ async function reportRange(connection: PoolConnection, days: number) {
   return { start, endExclusive: now + 1, dates, asOf: taipeiTime(now) };
 }
 
-const paidFilter = `o.status = 'PAID' AND p.paid_at >= FROM_UNIXTIME(?) AND p.paid_at < FROM_UNIXTIME(?)`;
+export const paidFilter = `o.status = 'PAID' AND NOT EXISTS (
+  SELECT 1 FROM receipt_orders ro JOIN receipts r ON r.id = ro.receipt_id
+  WHERE ro.order_id = o.id AND r.refunded_at IS NOT NULL
+) AND p.paid_at >= FROM_UNIXTIME(?) AND p.paid_at < FROM_UNIXTIME(?)`;
 
 // 每筆付款只回傳一列。餐點只加總份數及歷史小計，不讓多筆明細重複累加收款。
 async function readSales(connection: PoolConnection, days: number) {
@@ -57,16 +63,18 @@ async function readSales(connection: PoolConnection, days: number) {
   const [rows] = await connection.query<Sale[]>(
     `SELECT p.id, UNIX_TIMESTAMP(p.paid_at) AS paid_seconds, o.order_no, t.table_code,
             p.cashier_id, u.username, u.display_name, p.method, p.amount_due, p.amount_paid,
-            p.change_given, o.total_amount AS order_amount,
+            p.change_given, o.total_amount AS order_amount, co.tenders, COALESCE(co.discount,0) AS discount,
             COALESCE(SUM(i.unit_price_snapshot * i.quantity), 0) AS items_amount,
+            COALESCE(SUM(COALESCE(i.base_price_snapshot, i.unit_price_snapshot) * i.quantity), 0) AS base_amount,
             COALESCE(SUM(i.quantity), 0) AS quantity
      FROM payments p
      JOIN orders o ON o.id = p.order_id
      JOIN dining_tables t ON t.id = o.table_id
+     LEFT JOIN receipt_orders co ON co.order_id = o.id
      LEFT JOIN users u ON u.id = p.cashier_id
      LEFT JOIN order_items i ON i.order_id = o.id AND i.status <> 'CANCELLED'
      WHERE ${paidFilter}
-     GROUP BY p.id, o.id, t.id, u.id
+     GROUP BY p.id, o.id, t.id, u.id, co.order_id
      ORDER BY p.paid_at DESC, p.id DESC`, bounds
   );
 
@@ -132,19 +140,22 @@ export function getAnalytics(days: number) {
       id: number | null; username: string | null; displayName: string | null; orderCount: number; amount: number;
     }>();
     let revenue = 0;
+    let modifierRevenue = 0;
     let totalItemsSold = 0;
     let mismatchCount = 0;
     let itemDifference = 0;
 
     for (const row of rows) {
       const amount = cents(row.amount_due);
-      const difference = amount - cents(row.items_amount);
-      if (difference !== 0 || amount !== cents(row.order_amount) ||
+      const gross = amount + cents(row.discount);
+      const difference = gross - cents(row.items_amount);
+      if (difference !== 0 || gross !== cents(row.order_amount) ||
           amount !== cents(row.amount_paid) - cents(row.change_given)) {
         mismatchCount++;
       }
       itemDifference += difference;
       revenue += amount;
+      modifierRevenue += cents(row.items_amount) - cents(row.base_amount);
       totalItemsSold += Number(row.quantity);
 
       const elapsed = row.paid_seconds - range.start;
@@ -158,14 +169,17 @@ export function getAnalytics(days: number) {
         bucket.orderCount++;
       }
       cashiers.set(row.cashier_id, cashier);
-      const method = methods.get(row.method) ?? { method: row.method, count: 0, amount: 0 };
-      method.amount += amount;
-      method.count++;
-      methods.set(row.method, method);
+      for (const part of row.tenders ?? [{ method: row.method, amount: Number(row.amount_due) }]) {
+        const method = methods.get(part.method) ?? { method: part.method, count: 0, amount: 0 };
+        method.amount += cents(part.amount);
+        method.count++;
+        methods.set(part.method, method);
+      }
     }
 
     return {
       days, snapshot,
+      modifierRevenue: modifierRevenue / 100,
       period: { startDate: range.dates[0], endDate: range.dates.at(-1), asOf: range.asOf, timeZone: 'Asia/Taipei' },
       kpi: {
         totalRevenue: revenue / 100,
@@ -198,14 +212,16 @@ export async function revenueCsv(days: number, requestedSnapshot: unknown) {
     throw new OrderError(409, '報表資料已變更，請重新整理後再匯出');
   }
   const lines = [
-    '結帳時間,訂單編號,桌號,收銀帳號,收銀人員,付款方式,應付金額,實收金額,找零金額,餐點小計,應付與餐點差額,訂單金額',
+    '結帳時間,訂單編號,桌號,收銀帳號,收銀人員,付款方式,應付金額,實收金額,找零金額,餐點小計,含折抵還原後差額,訂單金額,餐點原價小計,客製加價小計,折抵金額',
   ];
   for (const row of rows) {
     lines.push([
       taipeiTime(row.paid_seconds), csvText(row.order_no), csvText(row.table_code),
-      csvText(row.username ?? ''), csvText(row.display_name ?? '未記錄'), row.method,
+      csvText(row.username ?? ''), csvText(row.display_name ?? '未記錄'),
+      row.tenders && row.tenders.length > 1 ? row.tenders.map(t => t.method + ' ' + t.amount.toFixed(2)).join(' + ') : row.method,
       row.amount_due, row.amount_paid, row.change_given, row.items_amount,
-      ((cents(row.amount_due) - cents(row.items_amount)) / 100).toFixed(2), row.order_amount,
+      ((cents(row.amount_due) + cents(row.discount) - cents(row.items_amount)) / 100).toFixed(2), row.order_amount,
+      row.base_amount, ((cents(row.items_amount) - cents(row.base_amount)) / 100).toFixed(2), Number(row.discount).toFixed(2),
     ].join(','));
   }
   return {
