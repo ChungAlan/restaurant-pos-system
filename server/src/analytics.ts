@@ -37,11 +37,11 @@ export function parseDays(raw: unknown) {
 }
 
 // MySQL TIMESTAMP 以秒儲存。所有分組、顯示與匯出都用餐廳的台灣時間。
-function taipeiTime(seconds: number) {
+export function taipeiTime(seconds: number) {
   return new Date((Number(seconds) + taipeiOffset) * 1000).toISOString().slice(0, 19).replace('T', ' ');
 }
 
-async function reportRange(connection: PoolConnection, days: number) {
+export async function reportRange(connection: PoolConnection, days: number) {
   const [clock] = await connection.query<RowDataPacket[]>('SELECT UNIX_TIMESTAMP() AS now_seconds');
   const now = Number(clock[0]!.now_seconds);
   const today = Math.floor((now + taipeiOffset) / daySeconds) * daySeconds - taipeiOffset;
@@ -51,7 +51,7 @@ async function reportRange(connection: PoolConnection, days: number) {
   return { start, endExclusive: now + 1, dates, asOf: taipeiTime(now) };
 }
 
-const paidFilter = `o.status = 'PAID' AND NOT EXISTS (
+export const paidFilter = `o.status = 'PAID' AND NOT EXISTS (
   SELECT 1 FROM receipt_orders ro JOIN receipts r ON r.id = ro.receipt_id
   WHERE ro.order_id = o.id AND r.refunded_at IS NOT NULL
 ) AND p.paid_at >= FROM_UNIXTIME(?) AND p.paid_at < FROM_UNIXTIME(?)`;

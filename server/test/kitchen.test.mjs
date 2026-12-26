@@ -7,6 +7,8 @@ import { api, base, loginAs, startServer } from './environment.mjs';
 
 let boss, chef, cashier;
 before(async () => {
+  // 與 Linux CI 相同，刻意讓 API 主機和 MySQL 分處 UTC 與台灣時區。
+  process.env.TZ = 'Etc/UTC';
   await startServer();
   [boss, chef, cashier] = await Promise.all(['boss', 'chef', 'cashier'].map(loginAs));
 });
@@ -22,6 +24,18 @@ const place = (table, items) => api('/orders', {
 const dish = (menuItemId, expectedUnitPrice, quantity = 1) => ({ menuItemId, expectedUnitPrice, quantity });
 const orderStatus = (id, expectedStatus, status, role = cashier, extra = {}) =>
   patch('/orders/' + id + '/status', { status, expectedStatus, ...extra }, role);
+
+test('UTC 主機讀取台灣 MySQL，廚房新單計時與實際送單時間一致', async () => {
+  const { order } = (await place(await desk('A1'), [dish(4, 120)])).data;
+  try {
+    const ticket = (await board('FRY')).find(row => row.id === order.id);
+    assert.equal(ticket.created_at, order.created_at);
+    const skew = Math.round((Date.parse(ticket.created_at) - Date.now()) / 1000);
+    assert.ok(Math.abs(skew) < 60, `新訂單建立時間與實際送單相差 ${skew} 秒`);
+  } finally {
+    assert.equal((await orderStatus(order.id, 'PENDING', 'CANCELLED')).status, 200);
+  }
+});
 
 test('老闆分配工作站，廚房只收到該站品項，後續改站不更動製作中的單', async () => {
   const { items } = (await get('/admin/menu', boss)).data;

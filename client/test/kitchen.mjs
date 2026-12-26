@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import { scanTable } from './scan.mjs';
 
 const button = (page, name) => page.getByRole('button', { name, exact: typeof name === 'string' });
@@ -33,6 +34,7 @@ export async function kitchenWorkflow({ open, login }) {
   const fry = await open('/kitchen');
   await login(fry, 'chef');
   await button(fry, '炸台').click();
+  await fry.waitForURL(url => url.searchParams.get('station') === 'FRY');
   await fry.reload();
   await visible(fry, '即時連線中');
   assert.equal(await button(fry, '炸台').getAttribute('aria-pressed'), 'true');
@@ -97,9 +99,22 @@ export async function kitchenWorkflow({ open, login }) {
   await fry.getByText('松露薯條').waitFor({ state: 'hidden' });
   assert.equal(await button(pos, '取消整單').count(), 0);
   assert.ok(await button(pos, '所有餐點上菜後即可結帳').isDisabled());
-  await button(drinks, '開始製作').click();
+  // 模擬慢速連線，保留真實 PATCH。確認寫入與看板同步成功，再驗證重整後的狀態。
+  await drinks.route('**/api/orders/*/items/*/status', async route => {
+    await delay(350);
+    await route.continue();
+  }, { times: 1 });
+  const [started] = await Promise.all([
+    drinks.waitForResponse(res => res.request().method() === 'PATCH' && res.url().endsWith('/status')),
+    button(drinks, '開始製作').click(),
+  ]);
+  assert.equal(started.status(), 200);
+  const timer = drinks.getByText(/製作中 · \d+ 分 \d+ 秒/);
+  await timer.waitFor();
   await drinks.reload();
-  await drinks.getByText(/製作中 · /).waitFor();
+  await visible(drinks, '即時連線中');
+  assert.equal(await button(drinks, '飲料站').getAttribute('aria-pressed'), 'true');
+  await timer.waitFor();
   await button(drinks, /製作完成/).click();
   await visible(drinks, '等待外場確認送餐');
   await visible(customer, '製作完成待出餐');

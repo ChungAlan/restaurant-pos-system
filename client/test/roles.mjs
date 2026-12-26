@@ -377,5 +377,30 @@ async function exerciseRoles(t, browser, baseURL, manifest, credentials) {
     await visible(phone, '無法進入點餐');
     await Promise.all([admin.close(), pos.close(), phone.close()]);
   });
+  await t.test('進階分析核對折抵、退款、圖表、成本缺值和不同區間 CSV', async () => {
+    const admin = await open('/admin');
+    await login(admin, 'boss');
+    await button(admin, '進階分析').click();
+    await visible(admin, '淨營收 NT$ 788');
+    await visible(admin, '完整成本 0 / 4 單');
+    await visible(admin, '尚無完整配方的結帳紀錄');
+    await admin.getByRole('figure', { name: '各站平均處理秒數' }).getByText('炸台').waitFor();
+    for (const days of [30, 90]) {
+      await button(admin, `近 ${days} 天`).click();
+      await visible(admin, '淨營收 NT$ 788');
+      const [download] = await Promise.all([
+        admin.waitForEvent('download'), button(admin, '匯出分析 CSV').click(),
+      ]);
+      const csv = await readFile(await download.path(), 'utf8');
+      assert.ok(csv.includes(`分析天數,${days}`));
+      assert.ok(csv.includes('折抵前銷售額,908'));
+      assert.ok(csv.includes('折抵金額,20'));
+      assert.ok(csv.includes('退款金額,100'));
+      assert.ok(csv.includes('淨營收,788'));
+      assert.ok(csv.includes('食材毛利,\r\n'));
+      assert.ok(csv.includes('炸台,'));
+    }
+    await admin.close();
+  });
   assert.deepEqual(errors, []);
 }

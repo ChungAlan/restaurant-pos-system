@@ -9,6 +9,7 @@ import { pool } from '../db.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { registerStaff } from '../staff.js';
 import { registerInventory } from '../inventory.js';
+import { getOperations } from '../operations.js';
 
 function categoryFields(body: { name?: string; sortOrder?: number }) {
   const { name, sortOrder } = body;
@@ -36,6 +37,10 @@ export function createAdminRouter(io: Server) {
   router.use('/admin', json());
   registerStaff(router, io);
   registerInventory(router, io);
+
+  router.get('/admin/operations', async (req, res) => {
+    res.set('Cache-Control', 'no-store').json(await getOperations(parseDays(req.query.days)));
+  });
 
   router.get('/admin/analytics', async (req, res) => {
     res.json(await getAnalytics(parseDays(req.query.days)));

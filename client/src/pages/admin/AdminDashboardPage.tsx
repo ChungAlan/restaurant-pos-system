@@ -18,8 +18,11 @@ import { useLatestRequest } from '../../lib/useLatestRequest';
 const MenuManager = lazy(() => import('./MenuManager'));
 const StaffPanel = lazy(() => import('./StaffPanel'));
 const InventoryPanel = lazy(() => import('./InventoryPanel'));
+const OperationsPanel = lazy(() => import('./OperationsPanel'));
 
-const sections = { ANALYTICS: '營運報表', MENU: '菜單與庫存', INVENTORY: '食材與配方', STAFF: '員工與紀錄' };
+const sections = {
+  ANALYTICS: '營運報表', OPERATIONS: '進階分析', MENU: '菜單與庫存', INVENTORY: '食材與配方', STAFF: '員工與紀錄',
+};
 
 export default function AdminDashboardPage() {
   const { api, socket, user, logout } = useStaff();
@@ -286,6 +289,11 @@ export default function AdminDashboardPage() {
         </main>
       )}
 
+      {activeTab === 'OPERATIONS' && (
+        <LoadBoundary label="進階分析" className="p-8">
+          <OperationsPanel refreshId={refreshId} />
+        </LoadBoundary>
+      )}
       {activeTab === 'INVENTORY' && (
         <LoadBoundary label="食材與配方" className="p-8">
           <InventoryPanel refreshId={refreshId} />
