@@ -1,3 +1,4 @@
+/* 共用全站的 Tailwind 設定，表單樣式限定在管理後台的 .catalog 內。 */
 @reference "../../index.css";
 
 .catalog {

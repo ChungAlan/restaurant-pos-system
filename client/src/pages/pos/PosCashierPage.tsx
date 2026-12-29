@@ -28,8 +28,10 @@ import TransferForm from './TransferForm';
 import FloorQueue, { VisitForm } from './FloorQueue';
 import type { CheckoutReceipt, OrderRecord, PosTable, TableStatus } from '../../types';
 
+// 開啟收據與交班畫面才載入的元件。
 const FinancePanel = lazy(() => import('./FinancePanel'));
 
+// 各桌況的文字和卡片樣式。
 const TABLE_STATUS_STYLE: Record<
   TableStatus,
   { label: string; card: string; badge: string }
@@ -51,6 +53,7 @@ const TABLE_STATUS_STYLE: Record<
   },
 };
 
+// 整單狀態標籤和顏色。
 const ORDER_STATUS_TEXT: Record<string, { text: string; color: string }> = {
   PENDING: { text: '待接單', color: 'bg-amber-100 text-amber-800' },
   PREPARING: { text: '製作中', color: 'bg-blue-100 text-blue-800' },
@@ -58,45 +61,60 @@ const ORDER_STATUS_TEXT: Record<string, { text: string; color: string }> = {
   SERVED: { text: '已上菜', color: 'bg-slate-200 text-slate-700' },
 };
 
+// 確認收款時使用的付款方式名稱。
 const PAYMENT_METHOD_LABEL: Record<'CASH' | 'CARD' | 'LINE_PAY', string> = {
   CASH: '現金付款',
   CARD: '信用卡',
   LINE_PAY: 'LINE Pay',
 };
 
+/**
+ * 將桌次資訊和訂單編號組合為帳單識別鍵。
+ * @param table 要結帳的桌況快照
+ */
 function billKey(table: PosTable) {
-  return [table.id, table.session_token, table.unpaid_total, ...table.orders.map((o) => o.id)].join(':');
+  return [table.id, table.session_token, table.unpaid_total, ...table.orders.map(/* 以訂單清單辨識加點或取消 */ (o) => o.id)].join(':');
 }
 
+/** 集中處理桌況、外場待辦、送餐與收款。 */
 export default function PosCashierPage() {
-  const { user, api, socket, logout } = useStaff();
-  const [tables, setTables] = useState<PosTable[]>([]);
+  const { user, api, socket, logout } = useStaff(); // 收銀員身分、授權請求、即時連線及登出操作。
+  const [tables, setTables] = useState<PosTable[]>([]); // 所有桌次的未結帳訂單和待辦。
+  // 收銀台目前選取的桌子編號。
   const [selectedTableId, setSelectedTableId] = useState<number | null>(null);
-  const [isConnected, setIsConnected] = useState(() => socket.connected);
+  // 顯示即時連線是否正常。
+  const [isConnected, setIsConnected] = useState(/* 讀取既有連線狀態 */ () => socket.connected);
 
-  // 收銀結帳表單狀態
+  // 付款方式和實收金額綁定目前帳單。
   const [payment, setPayment] = useState<{ key: string; method: CheckoutReceipt['method']; cash: string }>();
-  const beginFetch = useLatestRequest();
-  const [submitting, setSubmitting] = useState(false);
-  const [finance, setFinance] = useState(false);
-  const [splitKey, setSplitKey] = useState('');
+  const beginFetch = useLatestRequest(); // 避免舊桌況查詢蓋過付款後的結果。
+  const [submitting, setSubmitting] = useState(false); // 同一時間只送出一項外場操作。
+  const [finance, setFinance] = useState(false); // 是否切換至收據與交班管理。
+  const [splitKey, setSplitKey] = useState(''); // 目前使用分帳表單的帳單識別鍵。
+  // 本次結帳收據及所屬用餐憑證。
   const [lastReceipt, setLastReceipt] = useState<(CheckoutReceipt & { session: string }) | null>(null);
 
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null); // 最近操作的短暫提示。
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null); // 隱藏上一則提示的計時器。
 
+  /**
+   * 替換畫面上的短暫提示並重設倒數。
+   * @param msg 給收銀員看的訊息
+   */
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     if (toastTimerRef.current) {
       clearTimeout(toastTimerRef.current);
     }
-    toastTimerRef.current = setTimeout(() => {
+    toastTimerRef.current = setTimeout(/* 到時移除提示 */ () => {
       setToastMsg(null);
       toastTimerRef.current = null;
     }, 3200);
   }, []);
 
+  // 管理短暫提示的生命週期。
   useEffect(() => {
+    // 離開頁面時清除計時器。
     return () => {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
@@ -104,17 +122,20 @@ export default function PosCashierPage() {
     };
   }, []);
 
+  /** 查詢最新桌況，保留仍有效的選桌狀態。 */
   const fetchTables = useCallback(async () => {
-    const signal = beginFetch();
+    const signal = beginFetch(); // 本次讀取桌況的取消訊號。
     try {
+      // 後端回傳的全店桌況。
       const res = await api.get<{ tables: PosTable[] }>('/api/pos/tables', { signal });
       if (signal.aborted) {
         return;
       }
-      const nextTables = res.data.tables || [];
+      const nextTables = res.data.tables || []; // 本輪要套用的桌次清單。
       setTables(nextTables);
+      // 優先保留上一輪選取的桌次。
       setSelectedTableId((prev) => {
-        if (prev !== null && nextTables.some((t) => t.id === prev)) {
+        if (prev !== null && nextTables.some(/* 確認原桌次仍在清單中 */ (t) => t.id === prev)) {
           return prev;
         }
         return nextTables[0]?.id ?? null;
@@ -127,17 +148,20 @@ export default function PosCashierPage() {
     }
   }, [api, beginFetch, showToast]);
 
-  // 初次載入與 Socket.IO 即時同步
+  // 訂閱外場事件並在首次載入時確認現有連線。
   useEffect(() => {
+    /** 連線恢復後加入外場頻道並補讀異動。 */
     const handleConnect = () => {
       setIsConnected(true);
       socket.emit('join_room', 'pos', fetchTables);
     };
 
+    /** 斷線時更新連線指示。 */
     const handleDisconnect = () => {
       setIsConnected(false);
     };
 
+    /** 收到訂單或桌況事件後重新向伺服器核對。 */
     const handleRealtimeRefresh = () => {
       fetchTables();
     };
@@ -153,6 +177,7 @@ export default function PosCashierPage() {
       socket.emit('join_room', 'pos', fetchTables);
     }
 
+    // 解除這個工作台註冊的監聽。
     return () => {
       socket.off('connect', handleConnect);
       socket.off('connect_error', handleRealtimeRefresh);
@@ -163,48 +188,70 @@ export default function PosCashierPage() {
     };
   }, [fetchTables, socket]);
 
+  // 依選取編號取得的最新桌況。
   const selectedTable = useMemo(
-    () => tables.find((t) => t.id === selectedTableId) || null,
+    // 只在清單或選桌變動時查找。
+    () => tables.find(/* 比對桌次編號 */ (t) => t.id === selectedTableId) || null,
     [tables, selectedTableId]
   );
 
-  // 頂部統計指標
-  const summary = useMemo(() => {
+  // 空桌、用餐、待清桌和待送餐統計。
+  const summary = useMemo(/* 彙整全場即時指標 */ () => {
     return {
-      available: tables.filter((t) => t.status === 'AVAILABLE').length,
-      occupied: tables.filter((t) => t.status === 'OCCUPIED').length,
-      cleaning: tables.filter((t) => t.status === 'NEEDS_CLEANING').length,
-      readyCount: tables.reduce((sum, t) => sum + t.ready_order_count, 0),
+      available: tables.filter(/* 計算可開桌數 */ (t) => t.status === 'AVAILABLE').length,
+      occupied: tables.filter(/* 計算用餐中桌數 */ (t) => t.status === 'OCCUPIED').length,
+      cleaning: tables.filter(/* 計算待清桌數 */ (t) => t.status === 'NEEDS_CLEANING').length,
+      readyCount: tables.reduce(/* 累加已備妥訂單數 */ (sum, t) => sum + t.ready_order_count, 0),
     };
   }, [tables]);
 
   // 桌次或訂單清單變動時，不沿用舊帳單的付款方式及實收金額。
-  const key = selectedTable ? billKey(selectedTable) : '';
-  const unpaidTotal = selectedTable?.unpaid_total ?? 0;
+  const key = selectedTable ? billKey(selectedTable) : ''; // 這次結帳所依據的帳單版本。
+  const unpaidTotal = selectedTable?.unpaid_total ?? 0; // 目前桌次尚未收取的金額，單位為元。
+  // 必須有訂單且全部送達才能收款。
   const canCheckout = selectedTable && selectedTable.order_count > 0 &&
-    selectedTable.orders.every((order) => order.status === 'SERVED');
-  const paymentMethod = payment?.key === key ? payment.method : 'CASH';
+    selectedTable.orders.every(/* 逐單確認已完成送餐 */ (order) => order.status === 'SERVED');
+  const paymentMethod = payment?.key === key ? payment.method : 'CASH'; // 帳單異動時回到現金模式。
+  // 只沿用同一帳單已輸入的現金金額。
   const cashInput = payment?.key === key ? payment.cash : unpaidTotal === 0 ? '0' : '';
+  /**
+   * 將實收金額綁定至本次現金帳單。
+   * @param cash 收銀員輸入的原始金額文字
+   */
   const setCashInput = (cash: string) => setPayment({ key, method: 'CASH', cash });
-  const parsedCash = Number(cashInput);
+  const parsedCash = Number(cashInput); // 轉為數字的現金實收額。
+  // 限制金額範圍且小數最多兩位。
   const validAmount = cashInput.trim() !== '' && Number.isFinite(parsedCash) && parsedCash >= 0 &&
     parsedCash <= 99_999_999.99 && Math.round(parsedCash * 100) / 100 === parsedCash;
+  // 現金必須足額，其他方式依應收結算。
   const isCashValid = paymentMethod !== 'CASH' || (validAmount && parsedCash >= unpaidTotal);
+  // 以整數分相減後換回元的預估找零。
   const changePreview = paymentMethod === 'CASH' && isCashValid
     ? (Math.round(parsedCash * 100) - Math.round(unpaidTotal * 100)) / 100 : 0;
 
+  /**
+   * 切換桌次並以應收金額重設付款狀態。
+   * @param table 選取的桌次和帳單資料
+   */
   const handleSelectTable = (table: PosTable) => {
     setSelectedTableId(table.id);
     setPayment({ key: billKey(table), method: 'CASH', cash: String(table.unpaid_total) });
     setLastReceipt(null);
   };
 
+  /**
+   * 統一送出外場操作並在結果不明時重查桌況。
+   * @param url 要呼叫的 API 路徑
+   * @param data 帶入桌次或品項狀態的請求內容
+   * @param post 為真時使用 POST，預設使用 PATCH
+   */
   async function updateFloor(url: string, data: object, post = false) {
     if (submitting) {
       return;
     }
     setSubmitting(true);
     try {
+      // 外場異動經後端確認的結果。
       const result = await api.request({ method: post ? 'POST' : 'PATCH', url, data, timeout: 10000 });
       showToast(result.data.message);
     } catch (error) {
@@ -215,13 +262,21 @@ export default function PosCashierPage() {
     }
   }
 
+  /**
+   * 確認整單送達或取消，取消前顯示庫存回補範圍。
+   * @param order 畫面上的訂單與各行進度
+   * @param status 目標為已送餐或已取消
+   */
   const handleOrderAction = async (order: OrderRecord, status: 'SERVED' | 'CANCELLED') => {
     if (submitting) {
       return;
     }
-    const pending = order.items.filter(item => item.status === 'PENDING');
+    // 尚未動工且取消時可能回補庫存的明細。
+    const pending = order.items.filter(/* 篩選尚未製作的行 */ item => item.status === 'PENDING');
     if (status === 'CANCELLED') {
-      const count = pending.reduce((sum, item) => sum + item.quantity, 0);
+      // 未開工的總份數。
+      const count = pending.reduce(/* 加總未開工份數 */ (sum, item) => sum + item.quantity, 0);
+      // 依製作進度說明取消對庫存的影響。
       const warning = count
         ? `尚有 ${count} 份未開工，僅回補其中的限量品項。已開工品項不回補。`
         : '餐點已開始製作，不會回補庫存。';
@@ -233,7 +288,7 @@ export default function PosCashierPage() {
     try {
       await api.patch(`/api/orders/${order.id}/status`, {
         status, expectedStatus: order.status,
-        expectedPendingIds: status === 'CANCELLED' ? pending.map(item => item.id) : undefined,
+        expectedPendingIds: status === 'CANCELLED' ? pending.map(/* 讓後端核對待製作清單有無改變 */ item => item.id) : undefined,
       });
       showToast(status === 'SERVED' ? '已標記為上菜完成' : '已取消訂單');
     } catch (err) {
@@ -244,29 +299,35 @@ export default function PosCashierPage() {
     }
   };
 
+  /**
+   * 帶入帳單快照結清整桌，收到確認後更新收據及桌況。
+   * @param split 折抵和分帳明細，單一付款時省略
+   */
   const handleCheckout = async (split?: Split) => {
     if (!selectedTable || !canCheckout || (!split && !isCashValid) || submitting) {
       return;
     }
+    // 付款前再次核對桌號、訂單筆數與折抵後應付額。
     const summary = `${selectedTable.table_code} 桌，共 ${selectedTable.order_count} 筆，應付 NT$ ${split?.amountPaid ?? unpaidTotal}`;
     if (!window.confirm(`${summary}，確認以${split ? '分帳方式' : PAYMENT_METHOD_LABEL[paymentMethod]}結帳？`)) {
       return;
     }
     setSubmitting(true);
     try {
+      // 整桌交易完成後取得的正式收據。
       const res = await api.post<{ message: string; receipt: CheckoutReceipt }>(
         `/api/pos/tables/${selectedTable.id}/checkout`,
         {
           sessionToken: selectedTable.session_token,
-          orderIds: selectedTable.orders.map((order) => order.id),
+          orderIds: selectedTable.orders.map(/* 傳送畫面所見的整個帳單範圍 */ (order) => order.id),
           expectedTotal: unpaidTotal,
           method: paymentMethod,
           amountPaid: paymentMethod === 'CASH' ? parsedCash : unpaidTotal,
           ...split,
         }
       );
-      // 結帳回應已確認整桌結清。與收據一起更新，避免等待桌況同步時仍顯示舊帳或舊 QR。
-      setTables(current => current.map(table => {
+      // 收到結清確認就同步更新桌況與收據，避免等候重讀期間仍顯示舊帳或舊 QR Code。
+      setTables(current => current.map(/* 只清空同一用餐憑證的桌次 */ table => {
         if (table.id !== selectedTable.id || table.session_token !== selectedTable.session_token) {
           return table;
         }
@@ -285,12 +346,14 @@ export default function PosCashierPage() {
     }
   };
 
+  /** 以目前桌次的憑證確認清桌並更新桌況。 */
   const handleClearTable = async () => {
     if (!selectedTable || submitting) {
       return;
     }
     setSubmitting(true);
     try {
+      // 清桌成功的確認訊息。
       const res = await api.post<{ message: string }>(
         `/api/pos/tables/${selectedTable.id}/clear`, { sessionToken: selectedTable.session_token }
       );
@@ -305,7 +368,7 @@ export default function PosCashierPage() {
   };
 
   if (finance) {
-    return <LoadBoundary label="交班與收據" className="p-8"><FinancePanel back={() => setFinance(false)} /></LoadBoundary>;
+    return <LoadBoundary label="交班與收據" className="p-8"><FinancePanel back={/* 回到桌況 */ () => setFinance(false)} /></LoadBoundary>;
   }
 
   return (
@@ -372,7 +435,8 @@ export default function PosCashierPage() {
             <RefreshCw className="w-3.5 h-3.5" />
             刷新
           </button>
-          <button disabled={submitting} className="rounded-xl bg-slate-900 px-3 py-2 text-white" onClick={() => setFinance(true)}>交班與收據</button>
+          <button disabled={submitting} className="rounded-xl bg-slate-900 px-3 py-2 text-white"
+            onClick={/* 開啟個人帳務 */ () => setFinance(true)}>交班與收據</button>
           <button onClick={logout} className="rounded-xl px-3 py-2 bg-rose-50 text-rose-700 hover:bg-rose-100">
             登出
           </button>
@@ -389,15 +453,15 @@ export default function PosCashierPage() {
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-2 gap-4">
-            {tables.map((table) => {
-              const style = TABLE_STATUS_STYLE[table.status];
-              const isSelected = table.id === selectedTable?.id;
+            {tables.map(/* 依各桌狀態顯示桌卡 */ (table) => {
+              const style = TABLE_STATUS_STYLE[table.status]; // 本桌狀態對應的樣式。
+              const isSelected = table.id === selectedTable?.id; // 目前正在操作的桌次標記。
 
               return (
                 <button
                   key={table.id}
                   disabled={submitting}
-                  onClick={() => handleSelectTable(table)}
+                  onClick={/* 切換收銀目標 */ () => handleSelectTable(table)}
                   className={`text-left rounded-3xl border-2 p-3 sm:p-5 transition relative shadow-xs ${
                     style.card
                   } ${isSelected ? 'ring-4 ring-orange-400/40 border-orange-500!' : ''}`}
@@ -442,7 +506,7 @@ export default function PosCashierPage() {
               );
             })}
           </div>
-          <FloorQueue tables={tables} busy={submitting} update={updateFloor} select={table => {
+          <FloorQueue tables={tables} busy={submitting} update={updateFloor} select={/* 由待辦切換至該桌 */ table => {
             handleSelectTable(table);
             document.getElementById('table-detail')?.scrollIntoView({ block: 'nearest' });
           }} />
@@ -538,7 +602,8 @@ export default function PosCashierPage() {
                     </div>
                   ) : (
                     <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
-                      {selectedTable.orders.map((order) => {
+                      {selectedTable.orders.map(/* 顯示訂單進度與操作 */ (order) => {
+                        // 訂單狀態標籤，未知狀態以原值呈現。
                         const badge = ORDER_STATUS_TEXT[order.status] || {
                           text: order.status,
                           color: 'bg-slate-100 text-slate-700',
@@ -564,10 +629,10 @@ export default function PosCashierPage() {
                                 >
                                   {badge.text}
                                 </span>
-                                {(order.status === 'PENDING' || order.status === 'PREPARING') && !order.items.some(item => item.status === 'SERVED') && (
+                                {(order.status === 'PENDING' || order.status === 'PREPARING') && !order.items.some(/* 已有品項送達就不能整單取消 */ item => item.status === 'SERVED') && (
                                   <button
                                     disabled={submitting}
-                                    onClick={() => handleOrderAction(order, 'CANCELLED')}
+                                    onClick={/* 取消尚未送達的整筆訂單 */ () => handleOrderAction(order, 'CANCELLED')}
                                     className="text-xs font-bold px-2 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100"
                                   >
                                     取消整單
@@ -576,7 +641,7 @@ export default function PosCashierPage() {
                                 {order.status === 'READY' && (
                                   <button
                                     disabled={submitting}
-                                    onClick={() => handleOrderAction(order, 'SERVED')}
+                                    onClick={/* 確認整張訂單送達 */ () => handleOrderAction(order, 'SERVED')}
                                     className="text-xs font-bold px-2 py-0.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition"
                                   >
                                     確認送餐
@@ -610,7 +675,7 @@ export default function PosCashierPage() {
                     </div>
 
                     <button disabled={!canCheckout || submitting} className="text-sm font-bold text-orange-800 disabled:hidden"
-                      onClick={() => setSplitKey(splitKey === key ? '' : key)}>{splitKey === key ? '返回一般收款' : '折抵與分帳'}</button>
+                      onClick={/* 切換這張帳單的分帳模式 */ () => setSplitKey(splitKey === key ? '' : key)}>{splitKey === key ? '返回一般收款' : '折抵與分帳'}</button>
                     {splitKey === key ? <SplitBill key={key} total={unpaidTotal} busy={submitting || !canCheckout} pay={handleCheckout} /> : <>
                     <div className="grid grid-cols-3 gap-2">
                       {(
@@ -619,10 +684,10 @@ export default function PosCashierPage() {
                           { key: 'CARD', label: '信用卡', icon: CreditCard },
                           { key: 'LINE_PAY', label: 'LINE Pay', icon: Smartphone },
                         ] as const
-                      ).map(({ key: method, label, icon: Icon }) => (
+                      ).map(/* 建立各種付款方式的按鈕 */ ({ key: method, label, icon: Icon }) => (
                         <button
                           key={method}
-                          onClick={() => setPayment({ key, method, cash: cashInput || String(unpaidTotal) })}
+                          onClick={/* 為本帳單選擇收款方式 */ () => setPayment({ key, method, cash: cashInput || String(unpaidTotal) })}
                           className={`py-2.5 px-3 rounded-xl border text-sm font-bold flex items-center justify-center gap-1.5 transition ${
                             paymentMethod === method
                               ? 'bg-slate-900 text-white border-slate-900'
@@ -647,7 +712,7 @@ export default function PosCashierPage() {
                             min={0}
                             step="0.01"
                             value={cashInput}
-                            onChange={(e) => setCashInput(e.target.value)}
+                            onChange={/* 保存現金輸入文字 */ (e) => setCashInput(e.target.value)}
                             placeholder={`至少 ${selectedTable.unpaid_total}`}
                             className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-lg font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-orange-400"
                           />
@@ -657,16 +722,16 @@ export default function PosCashierPage() {
                         <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
-                            onClick={() => setCashInput(String(selectedTable.unpaid_total))}
+                            onClick={/* 帶入剛好足額的現金 */ () => setCashInput(String(selectedTable.unpaid_total))}
                             className="px-3 py-1 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100"
                           >
                             剛好 ({selectedTable.unpaid_total})
                           </button>
-                          {[500, 1000, 2000].map((amount) => (
+                          {[500, 1000, 2000].map(/* 建立常用面額按鈕 */ (amount) => (
                             <button
                               key={amount}
                               type="button"
-                              onClick={() => setCashInput(String(amount))}
+                              onClick={/* 快速填入所選面額 */ () => setCashInput(String(amount))}
                               className="px-3 py-1 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100"
                             >
                               ${amount}
@@ -693,7 +758,7 @@ export default function PosCashierPage() {
                     )}
 
                     <button
-                      onClick={() => handleCheckout()}
+                      onClick={/* 以單一方式結帳 */ () => handleCheckout()}
                       disabled={submitting || !canCheckout || !isCashValid}
                       className="w-full py-3.5 rounded-2xl bg-orange-500 hover:bg-orange-600 disabled:bg-slate-300 text-white font-bold text-base shadow-sm transition"
                     >

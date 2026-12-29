@@ -2,6 +2,7 @@ import { lazy } from 'react';
 import { ShoppingBag, TrendingUp, UtensilsCrossed, Wallet } from 'lucide-react';
 import LoadBoundary from '../../components/LoadBoundary';
 
+// 需要繪圖時才下載的圖表元件。
 const SalesChart = lazy(() => import('./SalesChart'));
 
 export interface AnalyticsData {
@@ -34,14 +35,16 @@ export interface AnalyticsData {
   }>;
 }
 
+// 報表付款代碼的顯示名稱。
 const PAYMENT_LABELS: Record<'CASH' | 'CARD' | 'LINE_PAY', string> = {
   CASH: '現金',
   CARD: '信用卡',
   LINE_PAY: 'LINE Pay',
 };
 
-const money = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 2 });
+const money = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 2 }); // 報表金額的共用數字格式。
 
+/** 用 label 說明 rows 的統計維度，提供可展開的圖表數據。 */
 function ChartDetails({ rows, label }: {
   rows: Array<{ date?: string; hour?: string; revenue: number; orderCount: number }>;
   label: string;
@@ -59,7 +62,7 @@ function ChartDetails({ rows, label }: {
             </tr>
           </thead>
           <tbody>
-            {rows.map(({ date, hour, orderCount, revenue }) => (
+            {rows.map(/* 以日期或小時列出筆數和金額 */ ({ date, hour, orderCount, revenue }) => (
               <tr key={date ?? hour} className="border-t border-slate-100">
                 <td className="py-1.5">{date ?? hour}</td>
                 <td className="text-right">{orderCount} 筆</td>
@@ -73,9 +76,10 @@ function ChartDetails({ rows, label }: {
   );
 }
 
+/** 從 analytics 快照呈現營收、付款分布、排行與收銀對帳。 */
 export default function SalesReport({ analytics }: { analytics: AnalyticsData }) {
-  const { period, reconciliation, kpi } = analytics;
-  const maxTopQty = analytics.topItems[0]?.totalQty || 1;
+  const { period, reconciliation, kpi } = analytics; // 區間、對帳結果與關鍵指標取自同一次查詢。
+  const maxTopQty = analytics.topItems[0]?.totalQty || 1; // 銷量最高的份數，作為排行長條的比例尺。
 
   return (
     <>
@@ -182,7 +186,7 @@ export default function SalesReport({ analytics }: { analytics: AnalyticsData })
             <p className="text-sm text-slate-400 py-8 text-center">尚無熱銷排行資料</p>
           ) : (
             <div className="space-y-3">
-              {analytics.topItems.map((item, idx) => (
+              {analytics.topItems.map(/* 依銷量順序顯示名次 */ (item, idx) => (
                 <div key={item.menuItemId} className="space-y-1">
                   <div className="flex items-center justify-between text-sm">
                     <span className="font-semibold text-slate-800">
@@ -217,8 +221,8 @@ export default function SalesReport({ analytics }: { analytics: AnalyticsData })
             <p className="text-sm text-slate-400 py-8 text-center">尚無付款統計資料</p>
           ) : (
             <div className="space-y-4">
-              {analytics.paymentMethods.map((pm) => {
-                const pct = pm.percent;
+              {analytics.paymentMethods.map(/* 顯示各付款方式的實收比例 */ (pm) => {
+                const pct = pm.percent; // 後端依營收分攤的付款占比，單位為百分比。
                 return (
                   <div key={pm.method} className="space-y-1.5">
                     <div className="flex justify-between text-sm">
@@ -258,7 +262,7 @@ export default function SalesReport({ analytics }: { analytics: AnalyticsData })
                 </tr>
               </thead>
               <tbody>
-                {analytics.cashiers.map((row) => (
+                {analytics.cashiers.map(/* 逐位收銀員列出結帳小計 */ (row) => (
                   <tr key={row.id ?? 'legacy'} className="border-t border-slate-100">
                     <td className="py-3 pr-4 font-medium">{row.displayName ?? '未記錄'}</td>
                     <td className="py-3 pr-4">{row.username ?? '—'}</td>

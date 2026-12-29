@@ -2,13 +2,20 @@ import { lazy } from 'react';
 import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom';
 import LoadBoundary from './components/LoadBoundary';
 
+// 進入員工頁才載入登入與權限檢查。
 const StaffGate = lazy(() => import('./components/StaffGate'));
+// 顧客掃碼後載入的手機點餐頁。
 const CustomerOrderPage = lazy(() => import('./pages/customer/CustomerOrderPage'));
+// 通過內場驗證後載入的廚房看板。
 const KitchenKdsPage = lazy(() => import('./pages/kitchen/KitchenKdsPage'));
+// 收銀員驗證後才下載的外場工作台。
 const PosCashierPage = lazy(() => import('./pages/pos/PosCashierPage'));
+// 老闆專用的營運與管理頁。
 const AdminDashboardPage = lazy(() => import('./pages/admin/AdminDashboardPage'));
+// 整合三個工作台的展示外框。
 const LiveSplitDemoPage = lazy(() => import('./pages/demo/LiveSplitDemoPage'));
 
+/** 顯示各角色的入口，讓使用者選擇工作台或開啟三端展示。 */
 function HomeLauncher() {
   return (
     <div className="min-h-screen bg-slate-100 flex items-center justify-center p-6">
@@ -68,8 +75,9 @@ function HomeLauncher() {
   );
 }
 
+/** 依目前網址掛載頁面，切換路徑時重設載入錯誤狀態。 */
 function AppRoutes() {
-  const { pathname } = useLocation();
+  const { pathname } = useLocation(); // 目前的路由路徑，用來區分各頁的載入邊界。
   // 整個工作台就緒才掛載 Socket，確保各頁能收到第一次連線事件。
   return (
     <LoadBoundary key={pathname} label="頁面" className="min-h-screen bg-slate-100">
@@ -85,6 +93,7 @@ function AppRoutes() {
   );
 }
 
+/** 提供整個應用程式共用的瀏覽器路由。 */
 export default function App() {
   return (
     <BrowserRouter>

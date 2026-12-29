@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS users (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- 與業務操作一起提交，actor_id 指向實際操作的員工，target 保留當時的異動對象。
 CREATE TABLE IF NOT EXISTS staff_audit (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   actor_id INT NOT NULL,
@@ -54,6 +55,7 @@ CREATE TABLE IF NOT EXISTS dining_visits (
   FOREIGN KEY (opened_by) REFERENCES users(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- 顧客重送呼叫時沿用 request_id。唯一鍵另含桌子和用餐憑證，清桌後不沿用前一批的請求。
 CREATE TABLE IF NOT EXISTS service_requests (
   id INT AUTO_INCREMENT PRIMARY KEY,
   table_id INT NOT NULL,
@@ -184,6 +186,7 @@ CREATE TABLE IF NOT EXISTS payments (
   INDEX idx_payments_paid_at (paid_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- 只有未結束的班次會產生 active_cashier。唯一索引阻止兩台裝置替同一人重複開班。
 CREATE TABLE IF NOT EXISTS cashier_shifts (
   id INT AUTO_INCREMENT PRIMARY KEY,
   cashier_id INT NOT NULL,
@@ -196,6 +199,7 @@ CREATE TABLE IF NOT EXISTS cashier_shifts (
   FOREIGN KEY (cashier_id) REFERENCES users(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- 整桌合併結帳產生一張收據。net_cash 只計現金淨額，退款保留原快照和沖回原因。
 CREATE TABLE IF NOT EXISTS receipts (
   id INT AUTO_INCREMENT PRIMARY KEY,
   cashier_id INT NOT NULL,
@@ -212,6 +216,7 @@ CREATE TABLE IF NOT EXISTS receipts (
   INDEX idx_cashier_receipts (cashier_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- 一張收據可結清多筆訂單，逐單保留已分攤的折抵和付款明細，供報表對帳。
 CREATE TABLE IF NOT EXISTS receipt_orders (
   order_id INT PRIMARY KEY,
   receipt_id INT NOT NULL,
@@ -232,6 +237,7 @@ CREATE TABLE IF NOT EXISTS ingredients (
   revision INT UNSIGNED NOT NULL DEFAULT 1
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- quantity 為製作一份餐點所需的原料量，下單時還要乘上該行的餐點份數。
 CREATE TABLE IF NOT EXISTS recipes (
   menu_item_id INT NOT NULL,
   ingredient_id INT NOT NULL,
@@ -241,6 +247,7 @@ CREATE TABLE IF NOT EXISTS recipes (
   FOREIGN KEY (ingredient_id) REFERENCES ingredients(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- 保留每次扣料的用量及單位成本。取消未開工餐點時按原紀錄回補，避免配方更新改變結果。
 CREATE TABLE IF NOT EXISTS ingredient_movements (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   ingredient_id INT NOT NULL,

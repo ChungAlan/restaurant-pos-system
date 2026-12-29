@@ -20,6 +20,7 @@ import DishDialog from './DishDialog';
 import CartLines from './CartLines';
 import { cents, itemGroups, needsReview, putLine, unitCents } from './cart';
 
+// 整張訂單的狀態標籤與配色。
 const ORDER_STATUS_LABEL: Record<string, { text: string; color: string }> = {
   PENDING: { text: '等待接單', color: 'bg-amber-100 text-amber-800' },
   PREPARING: { text: '廚房製作中', color: 'bg-blue-100 text-blue-800' },
@@ -36,16 +37,22 @@ interface Attempt {
   note: string;
 }
 
+/** 為每次新訂單建立識別碼，連線中斷後重試時沿用。 */
 function newRequestId() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), /* 每個隨機位元組補成兩位十六進位數 */ (n) => n.toString(16).padStart(2, '0')).join('');
 }
 
+/**
+ * 從瀏覽器分頁還原尚未收到結果的送單內容。
+ * @param key 區分桌號和本次用餐的儲存鍵
+ */
 function loadAttempt(key: string): Attempt | null {
   try {
+    // 上次送單的快照，使用前需確認欄位可用。
     const attempt: Attempt | null = JSON.parse(sessionStorage.getItem(key) ?? 'null');
     if (attempt) {
       // 同一桌次升級前送出的普通餐點仍可沿用原識別碼重試。
-      attempt.cart = attempt.cart.map(line => ({ ...line, choices: line.choices ?? [], note: line.note ?? '' }));
+      attempt.cart = attempt.cart.map(/* 還原各行先前選擇的規格 */ line => ({ ...line, choices: line.choices ?? [], note: line.note ?? '' }));
     }
     return attempt;
   } catch {
@@ -53,6 +60,11 @@ function loadAttempt(key: string): Attempt | null {
   }
 }
 
+/**
+ * 保存或清除待確認的訂單，讓重新整理後仍能安全重試。
+ * @param key 當次用餐的儲存鍵
+ * @param attempt 原始送單快照，傳入 null 表示清除
+ */
 function saveAttempt(key: string, attempt: Attempt | null) {
   try {
     if (attempt) {
@@ -65,30 +77,40 @@ function saveAttempt(key: string, attempt: Attempt | null) {
   }
 }
 
+/** 解析掃碼網址，桌號或憑證改變時重建點餐狀態。 */
 export default function CustomerOrderPage() {
-  const { tableCode = '' } = useParams();
-  const { hash, search } = useLocation();
-  // 既有的 ?token= 連結仍可使用到該桌清桌為止。
+  const { tableCode = '' } = useParams(); // 掃碼網址路徑中的桌號。
+  const { hash, search } = useLocation(); // 新舊兩種連結攜帶憑證的位置。
+  // 優先從網址片段讀取桌次憑證，清桌前仍接受舊版 ?token= 連結。
   const token = new URLSearchParams(hash.slice(1)).get('token') ?? new URLSearchParams(search).get('token') ?? '';
 
   return <TableOrder key={`${tableCode}:${token}`} tableCode={tableCode} token={token} />;
 }
 
+/** 用 tableCode 辨識桌號、token 驗證本次用餐，同步菜單、購物車和同桌訂單。 */
 function TableOrder({ tableCode, token }: { tableCode: string; token: string }) {
-  const socket = useMemo(() => createSocket({ tableCode, sessionToken: token }), [tableCode, token]);
-  const storageKey = `pending-order:${tableCode}:${token}`;
-  const [pending, setPending] = useState(() => loadAttempt(storageKey));
+  // 以本次用餐憑證接收桌況、出餐進度與菜單更新的連線。
+  const socket = useMemo(/* 桌號或憑證改變時重建連線 */ () => createSocket({ tableCode, sessionToken: token }), [tableCode, token]);
+  const storageKey = `pending-order:${tableCode}:${token}`; // 隔離不同桌次的分頁暫存鍵。
+  // 尚未確認是否已成立的訂單。
+  const [pending, setPending] = useState(/* 首次渲染才讀取待確認訂單 */ () => loadAttempt(storageKey));
+  // 最新可點的餐點、分類與規格。
   const [menu, setMenu] = useState<MenuData>({ categories: [], items: [], groups: [] });
+  // 目前開啟的餐點和編輯前的購物車明細。
   const [detail, setDetail] = useState<{ id: number; line?: CartItem } | null>(null);
-  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [orders, setOrders] = useState<OrderRecord[]>([]); // 這次用餐的全桌訂單。
+  // 用餐人數與目前桌況。
   const [visit, setVisit] = useState<{ status: TableStatus; guestCount: number | null }>();
-  const [requests, setRequests] = useState<ServiceRequest[]>([]);
+  const [requests, setRequests] = useState<ServiceRequest[]>([]); // 本桌呼叫服務員的紀錄。
+  // 尚未送出的品項，重試時沿用原始快照。
   const [cart, setCart] = useState<CartItem[]>(pending?.cart ?? []);
-  const [note, setNote] = useState(pending?.note ?? '');
-  const [guestLabel, setGuestLabel] = useState(pending?.guestLabel ?? '');
-  const [mineOnly, setMineOnly] = useState(false);
-  const [mine, setMine] = useState<number[]>(() => {
+  const [note, setNote] = useState(pending?.note ?? ''); // 隨整張訂單送出的備註。
+  const [guestLabel, setGuestLabel] = useState(pending?.guestLabel ?? ''); // 讓同桌顧客辨識餐點的稱呼。
+  const [mineOnly, setMineOnly] = useState(false); // 是否只看這個分頁送出的訂單。
+  // 本分頁已確認成立的訂單編號。
+  const [mine, setMine] = useState<number[]>(/* 只在進入本桌時讀取分頁紀錄 */ () => {
     try {
+      // 上次儲存的個人訂單清單。
       const ids = JSON.parse(sessionStorage.getItem('mine:' + storageKey) ?? '[]');
       return Array.isArray(ids) ? ids.filter(Number.isSafeInteger) : [];
     } catch {
@@ -96,27 +118,35 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
     }
   });
 
+  // 菜單與已點紀錄之間的切換狀態。
   const [activeTab, setActiveTab] = useState<'MENU' | 'ORDERS'>('MENU');
-  const [isCartOpen, setIsCartOpen] = useState(!!pending);
+  const [isCartOpen, setIsCartOpen] = useState(!!pending); // 購物車抽屜是否展開。
 
-  const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true); // 首次載入桌況時顯示等待畫面。
+  const [submitting, setSubmitting] = useState(false); // 送單期間停用操作並顯示進度。
+  const [errorMsg, setErrorMsg] = useState<string | null>(null); // 阻止繼續點餐的錯誤提示。
+  const [toastMsg, setToastMsg] = useState<string | null>(null); // 不阻斷操作的短暫通知。
+  // 取消上一則提示用的計時器。
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  /**
+   * 以新提示取代尚未消失的舊提示。
+   * @param msg 給顧客看的訊息
+   */
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     if (toastTimerRef.current) {
       clearTimeout(toastTimerRef.current);
     }
-    toastTimerRef.current = setTimeout(() => {
+    toastTimerRef.current = setTimeout(/* 逾時後收起提示 */ () => {
       setToastMsg(null);
       toastTimerRef.current = null;
     }, 3000);
   }, []);
 
+  // 管理提示計時器的生命週期。
   useEffect(() => {
+    // 卸載時停止倒數。
     return () => {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
@@ -124,19 +154,21 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
     };
   }, []);
 
-  const beginSessionRequest = useLatestRequest();
-  const beginMenuRequest = useLatestRequest();
-  const sessionLoaded = useRef(false);
-  const sending = useRef(false);
-  const [closed, setClosed] = useState(false);
+  const beginSessionRequest = useLatestRequest(); // 新桌況請求開始時中止舊請求。
+  const beginMenuRequest = useLatestRequest(); // 菜單查詢獨立取消，避免干擾桌況更新。
+  const sessionLoaded = useRef(false); // 首次同步失敗需擋住操作，後續失敗則保留畫面。
+  const sending = useRef(false); // 同步攔截連點，避免 React 更新畫面前重送。
+  const [closed, setClosed] = useState(false); // 已經結帳的桌次只能查閱訂單。
 
+  /** 更新菜單並關閉已下架的餐點視窗。 */
   const refreshMenu = useCallback(async () => {
-    const signal = beginMenuRequest();
+    const signal = beginMenuRequest(); // 本輪菜單讀取的取消訊號。
     try {
-      const { data } = await axios.get<MenuData>('/api/menu', { signal });
+      const { data } = await axios.get<MenuData>('/api/menu', { signal }); // 伺服器最新的菜單資料。
       if (!signal.aborted) {
         setMenu(data);
-        setDetail(current => current && data.items.some(item => item.id === current.id) ? current : null);
+        // 保留仍存在的餐點視窗。
+        setDetail(current => current && data.items.some(/* 核對目前開啟的品項 */ item => item.id === current.id) ? current : null);
       }
     } catch {
       if (!signal.aborted) {
@@ -145,9 +177,11 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
     }
   }, [showToast, beginMenuRequest]);
 
+  /** 重新驗證本桌並讀取用餐資料，結帳後收起購物車。 */
   const refreshSession = useCallback(async () => {
-    const signal = beginSessionRequest();
+    const signal = beginSessionRequest(); // 這次桌況同步的取消訊號。
     try {
+      // 驗證憑證後取得的桌次、訂單與服務紀錄。
       const { data } = await axios.get<{ table: typeof visit; orders: OrderRecord[]; requests: ServiceRequest[] }>(
         `/api/tables/${encodeURIComponent(tableCode)}/session`, { headers: { 'X-Table-Session': token }, signal }
       );
@@ -158,7 +192,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
       setVisit(data.table);
       setRequests(data.requests);
       setOrders(data.orders);
-      const paid = data.table.status === 'NEEDS_CLEANING';
+      const paid = data.table.status === 'NEEDS_CLEANING'; // 待清桌表示本次已經結帳。
       setClosed(paid);
       if (paid) {
         setActiveTab('ORDERS');
@@ -185,14 +219,18 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
     }
   }, [tableCode, token, storageKey, beginSessionRequest, showToast]);
 
+  // 訂閱本桌事件並在重連時補讀狀態。
   useEffect(() => {
+    /** 同時重讀菜單和本桌狀態，補回離線時的變更。 */
     const sync = () => {
       void refreshSession();
       void refreshMenu();
     };
+    /** 連線或重連後重新加入桌號頻道，收到確認才同步。 */
     const handleConnect = () => {
       socket.emit('join_table', { tableCode, sessionToken: token }, sync);
     };
+    /** 依 status 提示整單狀態，progressOnly 表示只有品項進度變化。 */
     const handleStatusUpdated = ({ status, progressOnly }: { status: OrderRecord['status']; progressOnly?: boolean }) => {
       if (status === 'PREPARING' && !progressOnly) {
         showToast('廚房已接單，開始製作您的餐點！');
@@ -207,6 +245,10 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
       }
       void refreshSession();
     };
+    /**
+     * 桌次失效時中止請求、捨棄舊單並離開即時頻道。
+     * @param payload 伺服器提供的失效原因
+     */
     const handleReset = (payload: { message: string }) => {
       beginSessionRequest();
       setLoading(false);
@@ -228,6 +270,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
     } else {
       socket.connect();
     }
+    // 解除原有監聽並斷線。
     return () => {
       socket.off('connect', handleConnect);
       socket.off('connect_error', refreshSession);
@@ -240,80 +283,103 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
     };
   }, [socket, tableCode, token, refreshMenu, refreshSession, showToast, storageKey, beginSessionRequest]);
 
-  const quantities = new Map<number, number>();
+  const quantities = new Map<number, number>(); // 同一餐點跨規格合計的份數。
+  // 累計各行共用的庫存需求。
   for (const line of cart) {
-    const id = line.menuItem.id;
+    const id = line.menuItem.id; // 用來合併不同規格的餐點編號。
     quantities.set(id, (quantities.get(id) ?? 0) + line.quantity);
   }
-  const currentItems = new Map(menu.items.map(item => [item.id, item]));
-  const unavailable = cart.find(({ menuItem }) => {
-    const current = currentItems.get(menuItem.id);
+  // 用餐點編號快速查找即時價格與庫存。
+  const currentItems = new Map(menu.items.map(/* 建立編號和餐點的對照 */ item => [item.id, item]));
+  // 第一項無法依原份數供應的餐點。
+  const unavailable = cart.find(/* 檢查下架、臨時售罄和剩餘份數 */ ({ menuItem }) => {
+    const current = currentItems.get(menuItem.id); // 購物車餐點在最新菜單中的資料。
     return !current || current.kitchen_sold_out || (current.stock !== null && current.stock < quantities.get(menuItem.id)!);
   });
-  const changed = new Set(cart.filter(line => {
-    const item = currentItems.get(line.menuItem.id);
+  // 需要顧客重新確認價格或規格的明細。
+  const changed = new Set(cart.filter(/* 找出價格或選項有變動的明細 */ line => {
+    const item = currentItems.get(line.menuItem.id); // 用來和原快照比較的新版本。
     return item && needsReview(line, item, menu.groups);
   }));
-  const locked = submitting || !!pending || closed;
-  const selected = detail && currentItems.get(detail.id);
+  const locked = submitting || !!pending || closed; // 送單中、結果未明或已結帳都不能再編輯。
+  const selected = detail && currentItems.get(detail.id); // 詳細視窗對應的最新餐點。
+  // 編輯時先加回原份數，null 表示不限制數量。
   const remaining = selected?.kitchen_sold_out ? 0 : selected && selected.stock !== null
     ? Math.max(0, selected.stock - (quantities.get(selected.id) ?? 0) + (detail?.line?.quantity ?? 0))
     : null;
-  const totalCount = cart.reduce((sum, line) => sum + line.quantity, 0);
-  const totalPrice = cart.reduce((sum, line) => sum + unitCents(line) * line.quantity, 0) / 100;
-  const balance = orders.filter(o => o.status !== 'PAID' && o.status !== 'CANCELLED')
-    .reduce((sum, order) => sum + cents(order.total_amount), 0) / 100;
-  const invalid = !!unavailable || changed.size > 0;
+  // 購物車全部餐點的份數。
+  const totalCount = cart.reduce(/* 加上該行的份數 */ (sum, line) => sum + line.quantity, 0);
+  // 先用分加總再換算成元的購物車金額。
+  const totalPrice = cart.reduce(/* 累加含規格的單價乘以份數 */ (sum, line) => sum + unitCents(line) * line.quantity, 0) / 100;
+  // 全桌未結清的有效訂單總額，單位為元。
+  const balance = orders.filter(/* 排除已結清與取消的訂單 */ o => o.status !== 'PAID' && o.status !== 'CANCELLED')
+    .reduce(/* 以分累計整桌應付金額 */ (sum, order) => sum + cents(order.total_amount), 0) / 100;
+  const invalid = !!unavailable || changed.size > 0; // 新訂單送出前需排除停售、缺貨與規格異動。
 
+  /**
+   * 依品項、規格和備註合併新明細，編輯時替換原行。
+   * @param line 確認後的品項與份數
+   */
   function saveLine(line: CartItem) {
     if (locked) {
       return;
     }
+    // 以最新購物車合併編輯結果。
     setCart(prev => putLine(prev, line, detail?.line));
     setDetail(null);
   }
 
+  /**
+   * 更新單行份數，移除最後一行時關閉購物車。
+   * @param line 要變動的原始購物車明細
+   * @param quantity 新的份數，小於等於零就移除
+   */
   function changeQuantity(line: CartItem, quantity: number) {
     if (locked) {
       return;
     }
     if (quantity <= 0) {
-      setCart(cart.filter(c => c !== line));
+      setCart(cart.filter(/* 移除指定行 */ c => c !== line));
       if (cart.length === 1) {
         setIsCartOpen(false);
       }
     } else {
-      setCart(cart.map(c => c === line ? { ...c, quantity } : c));
+      setCart(cart.map(/* 只改目標行的份數 */ c => c === line ? { ...c, quantity } : c));
     }
   }
 
+  /** 鎖定送單快照，回應不確定時保留相同識別碼以免重複下單。 */
   const handleSubmitOrder = async () => {
     if (!cart.length || sending.current || closed || (!pending && invalid)) {
       return;
     }
     sending.current = true;
     setSubmitting(true);
+    // 有待確認訂單就原樣重送，避免相同識別碼搭配不同內容。
     const attempt = pending ?? { requestId: newRequestId(), cart, note, guestLabel };
     saveAttempt(storageKey, attempt);
     try {
+      // 後端確認成立或已經存在的訂單。
       const { data } = await axios.post<{ message: string; order: OrderRecord }>('/api/orders', {
         tableCode,
         sessionToken: token,
         requestId: attempt.requestId,
         guestLabel: attempt.guestLabel,
         note: attempt.note,
-        items: attempt.cart.map((c) => ({
+        items: attempt.cart.map(/* 送出餐點編號、選項和預期單價 */ (c) => ({
           menuItemId: c.menuItem.id,
           quantity: c.quantity,
           expectedUnitPrice: unitCents(c) / 100,
-          choiceIds: c.choices.map(choice => choice.id),
+          choiceIds: c.choices.map(/* 傳送選項編號供後端重新計價 */ choice => choice.id),
           note: c.note,
         })),
       }, { timeout: 15000 });
 
       saveAttempt(storageKey, null);
       setPending(null);
-      setOrders((prev) => prev.some((o) => o.id === data.order.id) ? prev : [data.order, ...prev]);
+      // 避免通知和送單回應各加入一次。
+      setOrders((prev) => prev.some(/* 檢查訂單編號是否已存在 */ (o) => o.id === data.order.id) ? prev : [data.order, ...prev]);
+      // 本次與先前的個人訂單編號，去除重試造成的重複。
       const nextMine = [...new Set([...mine, data.order.id])];
       setMine(nextMine);
       try {
@@ -327,6 +393,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
       setActiveTab('ORDERS');
       showToast(data.message);
     } catch (err) {
+      // 區分伺服器明確拒絕和未收到回應。
       const response = axios.isAxiosError(err) ? err.response : undefined;
       if (response && [400, 403, 404, 409, 413].includes(response.status)) {
         saveAttempt(storageKey, null);
@@ -360,7 +427,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
           <AlertCircle className="w-12 h-12 text-rose-500 mx-auto" />
           <h1 className="text-lg font-bold text-slate-800">無法進入點餐</h1>
           <p className="text-sm text-slate-500">{errorMsg}</p>
-          <button onClick={() => window.location.reload()} className="mt-3 text-sm font-bold text-orange-700">
+          <button onClick={/* 重新載入本桌點餐頁 */ () => window.location.reload()} className="mt-3 text-sm font-bold text-orange-700">
             重新載入
           </button>
         </div>
@@ -395,7 +462,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
         {/* 菜單 / 已點訂單 頁籤切換 */}
         <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-xl">
           <button
-            onClick={() => setActiveTab('MENU')}
+            onClick={/* 回到菜單 */ () => setActiveTab('MENU')}
             className={`py-2 text-sm font-medium rounded-lg flex items-center justify-center gap-1.5 transition ${activeTab === 'MENU'
                 ? 'bg-white text-orange-600 shadow-sm'
                 : 'text-slate-600'
@@ -405,7 +472,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
             瀏覽菜單
           </button>
           <button
-            onClick={() => setActiveTab('ORDERS')}
+            onClick={/* 查看整桌訂單 */ () => setActiveTab('ORDERS')}
             className={`py-2 text-sm font-medium rounded-lg flex items-center justify-center gap-1.5 transition ${activeTab === 'ORDERS'
                 ? 'bg-white text-orange-600 shadow-sm'
                 : 'text-slate-600'
@@ -425,26 +492,28 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
 
       {activeTab === 'MENU' && (
         <DishList menu={menu} quantities={quantities} readOnly={locked}
-          open={item => setDetail({ id: item.id })}
-          add={item => saveLine({ menuItem: item, choices: [], note: '', quantity: 1 })} />
+          open={/* 開啟餐點規格 */ item => setDetail({ id: item.id })}
+          add={/* 直接加入一份無規格餐點 */ item => saveLine({ menuItem: item, choices: [], note: '', quantity: 1 })} />
       )}
       {selected && !locked && (
         <DishDialog item={selected} groups={itemGroups(selected, menu.groups)} line={detail?.line}
-          remaining={remaining} close={() => setDetail(null)} save={saveLine} />
+          remaining={remaining} close={/* 結束這次編輯 */ () => setDetail(null)} save={saveLine} />
       )}
 
       {/* 分頁二：已送出訂單 */}
       {activeTab === 'ORDERS' && (
         <main className="p-4 space-y-3">
           {!closed && orders.length > 0 && <p className="text-right text-sm font-bold text-orange-800">本桌未結帳 NT$ {balance}</p>}
-          {mine.length > 0 && orders.length > 1 && <button aria-pressed={mineOnly} onClick={() => setMineOnly(!mineOnly)}
+          {mine.length > 0 && orders.length > 1 && <button aria-pressed={mineOnly}
+          onClick={/* 切換個人與全桌紀錄 */ () => setMineOnly(!mineOnly)}
             className="rounded-full bg-slate-900 px-4 py-2 text-sm font-semibold text-white">{mineOnly ? '查看全桌' : '只看我的'}</button>}
           {orders.length === 0 ? (
             <div className="bg-white rounded-2xl p-8 text-center text-slate-400 border border-slate-200">
               目前尚未送出任何訂單，快去挑選想吃的餐點吧！
             </div>
           ) : (
-            orders.filter(order => !mineOnly || mine.includes(order.id)).map((order) => {
+            orders.filter(/* 依本分頁保存的編號篩選 */ order => !mineOnly || mine.includes(order.id)).map(/* 顯示訂單與各品項進度 */ (order) => {
+              // 訂單狀態標籤，未知代碼以原值顯示。
               const badge = ORDER_STATUS_LABEL[order.status] || {
                 text: order.status,
                 color: 'bg-slate-100 text-slate-700',
@@ -490,7 +559,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
       {!closed && totalCount > 0 && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 w-[calc(100%-2rem)] max-w-md z-30">
           <button
-            onClick={() => setIsCartOpen(true)}
+            onClick={/* 展開購物車 */ () => setIsCartOpen(true)}
             className="w-full bg-slate-900 hover:bg-slate-800 text-white rounded-2xl px-5 py-3.5 shadow-xl flex items-center justify-between transition"
           >
             <div className="flex items-center gap-3">
@@ -516,7 +585,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
               <button
                 disabled={submitting}
                 aria-label="關閉購物車"
-                onClick={() => setIsCartOpen(false)}
+                onClick={/* 收起購物車 */ () => setIsCartOpen(false)}
                 className="p-1 text-slate-400 hover:text-slate-600"
               >
                 <X className="w-5 h-5" />
@@ -524,9 +593,9 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
             </div>
 
             <input aria-label="點餐人" placeholder="點餐人或座位（選填，同桌可見）" value={guestLabel} disabled={locked}
-              onChange={event => setGuestLabel(event.target.value)} maxLength={20} className="w-full rounded-xl border border-slate-200 p-3 text-sm" />
+              onChange={/* 保存本次點餐稱呼 */ event => setGuestLabel(event.target.value)} maxLength={20} className="w-full rounded-xl border border-slate-200 p-3 text-sm" />
             <CartLines cart={cart} locked={locked} quantities={quantities} currentItems={currentItems}
-              changed={changed} edit={line => setDetail({ id: line.menuItem.id, line })} change={changeQuantity} />
+              changed={changed} edit={/* 以原本的規格和份數開啟視窗 */ line => setDetail({ id: line.menuItem.id, line })} change={changeQuantity} />
 
             <div>
               <label htmlFor="order-note" className="block text-xs font-medium text-slate-600 mb-1">
@@ -537,7 +606,7 @@ function TableOrder({ tableCode, token }: { tableCode: string; token: string }) 
                 maxLength={255}
                 disabled={submitting || !!pending}
                 value={note}
-                onChange={(e) => setNote(e.target.value)}
+                onChange={/* 更新整單備註 */ (e) => setNote(e.target.value)}
                 placeholder="輸入給廚房的備註..."
                 className="w-full rounded-xl border border-slate-200 p-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400"
               />

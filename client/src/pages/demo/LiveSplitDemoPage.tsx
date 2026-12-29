@@ -2,48 +2,47 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useStaff } from '../../lib/staff';
 import { orderLink } from '../../lib/orderLink';
+import { useLatestRequest } from '../../lib/useLatestRequest';
 import { ArrowLeft, MonitorPlay, RefreshCw } from 'lucide-react';
 import type { PosTable } from '../../types';
 
+/** 在同一個展示頁連動顧客、廚房和外場工作台。 */
 export default function LiveSplitDemoPage() {
-  const { api } = useStaff();
-  const [tables, setTables] = useState<PosTable[]>([]);
-  const [selectedTableCode, setSelectedTableCode] = useState('A1');
-  const [frameKey, setFrameKey] = useState(0);
+  const { api } = useStaff(); // 具備工作台身分的查詢工具。
+  const [tables, setTables] = useState<PosTable[]>(); // 未讀取時為 undefined，空清單則代表尚未設定桌位。
+  const [currentTable, setCurrentTable] = useState<PosTable>(); // 最近一次查詢成功的桌號和用餐憑證。
+  const [frameKey, setFrameKey] = useState(0); // 即使網址相同也能強制重建顧客頁的序號。
+  const [loadFailed, setLoadFailed] = useState(false); // 讀取失敗時保留原畫面，提示使用者重試。
+  const begin = useLatestRequest(); // 新查詢或離開展示頁時中止舊請求。
 
-  const loadTables = useCallback(async () => {
-    try {
-      const res = await api.get<{ tables: PosTable[] }>('/api/pos/tables');
-      const list = res.data.tables || [];
-      setTables(list);
-      if (list.length > 0 && !list.some((t) => t.table_code === selectedTableCode)) {
-        setSelectedTableCode(list[0].table_code);
+  /**
+   * 只讓最新的掃碼或換桌請求更新桌況與顧客頁，避免清桌前的憑證覆蓋新連結。
+   * @param tableCode 要展示的桌號，若該桌已不存在則選取第一桌
+   */
+  const loadTables = useCallback((tableCode: string) => {
+    const signal = begin(); // 本次載入的取消訊號。
+    // 收到回應後才一起替換桌位、憑證與顧客頁。
+    return api.get<{ tables: PosTable[] }>('/api/pos/tables', { signal, timeout: 10000 }).then(({ data }) => {
+      if (signal.aborted) {
+        return;
       }
-    } catch (err) {
-      console.error('Failed to load tables for demo:', err);
-    }
-  }, [api, selectedTableCode]);
+      setTables(data.tables);
+      setCurrentTable(data.tables.find(/* 按指定桌號選取最新桌次 */ table => table.table_code === tableCode) ?? data.tables[0]);
+      setFrameKey(/* 重新掃描同一張桌碼也要重載 */ key => key + 1);
+      setLoadFailed(false);
+    }).catch(/* 被新請求取代時不必提示重試 */ () => {
+      if (!signal.aborted) {
+        setLoadFailed(true);
+      }
+    });
+  }, [api, begin]);
 
+  // 初次進入預設展示 A1，後續由換桌或掃碼按鈕指定桌號。
   useEffect(() => {
-    let cancelled = false;
-    async function init() {
-      if (!cancelled) {
-        await loadTables();
-      }
-    }
-    init();
-    return () => {
-      cancelled = true;
-    };
+    void loadTables('A1');
   }, [loadTables]);
 
-  const currentTable = tables.find((t) => t.table_code === selectedTableCode) || tables[0];
-  const customerUrl = currentTable ? orderLink(currentTable) : '';
-
-  const handleRefreshCustomerToken = async () => {
-    await loadTables();
-    setFrameKey((k) => k + 1);
-  };
+  const customerUrl = currentTable ? orderLink(currentTable) : ''; // 帶入目前桌次憑證的點餐連結。
 
   return (
     <div className="h-screen bg-slate-950 text-white flex flex-col overflow-hidden">
@@ -65,13 +64,10 @@ export default function LiveSplitDemoPage() {
 
         <div className="flex items-center gap-2">
           <span className="text-xs text-slate-400">切換模擬桌位：</span>
-          {tables.map((t) => (
+          {tables?.map(/* 列出可切換的桌號 */ (t) => (
             <button
               key={t.id}
-              onClick={() => {
-                setSelectedTableCode(t.table_code);
-                setFrameKey((k) => k + 1);
-              }}
+              onClick={/* 換桌前先確認新桌次的有效憑證 */ () => void loadTables(t.table_code)}
               className={`px-2.5 py-1 rounded-lg text-xs font-bold transition ${
                 currentTable?.table_code === t.table_code
                   ? 'bg-orange-500 text-white'
@@ -83,7 +79,7 @@ export default function LiveSplitDemoPage() {
           ))}
 
           <button
-            onClick={handleRefreshCustomerToken}
+            onClick={/* 重新掃描目前展示的桌號 */ () => void loadTables(currentTable?.table_code ?? 'A1')}
             className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-semibold"
             title="清桌重置 Token 後，點此重新模擬掃描新 QR Code"
           >
@@ -99,6 +95,7 @@ export default function LiveSplitDemoPage() {
           </Link>
         </div>
       </header>
+      {loadFailed && <p role="alert" className="bg-amber-100 px-4 py-2 text-sm text-amber-900">桌況讀取失敗，請重新選桌或掃碼。</p>}
 
       {/* 三欄並排即時預覽 */}
       <main className="flex-1 grid grid-cols-1 xl:grid-cols-12 gap-2 p-2 overflow-hidden">
@@ -116,7 +113,7 @@ export default function LiveSplitDemoPage() {
             />
           ) : (
             <div className="flex-1 flex items-center justify-center text-xs text-slate-500">
-              載入桌位中...
+              {loadFailed ? '無法取得桌位' : tables ? '尚未設定桌位' : '載入桌位中...'}
             </div>
           )}
         </section>

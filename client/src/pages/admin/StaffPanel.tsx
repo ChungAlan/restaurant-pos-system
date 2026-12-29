@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useStaff, type Role } from '../../lib/staff';
 import { useAdminData } from './useAdminData';
 
+// 角色代號與對應工作台的名稱。
 const roles = { ADMIN: '老闆', CASHIER: '外場收銀', KITCHEN: '廚房內場' };
 interface Employee {
   id: number; username: string; displayName: string; role: Role; active: boolean; revision: number;
@@ -10,20 +11,28 @@ interface Entry {
   id: number; created_at: string; actor: string; action: string; target: string; detail: string;
 }
 
+/** 維護員工及查閱操作紀錄，refreshId 更新時重讀名冊。 */
 export default function StaffPanel({ refreshId }: { refreshId: number }) {
-  const { user } = useStaff();
+  const { user } = useStaff(); // 用目前登入者的編號辨識本人，避免自行停權。
+  // 名冊和稽核紀錄，以及讀寫狀態和送出函式。
   const { data, failed, error, saving, save } = useAdminData<{ users: Employee[]; events: Entry[] }>('staff', refreshId);
-  const [edit, setEdit] = useState<Employee>();
-  const [filter, setFilter] = useState('');
-  const [notice, setNotice] = useState('');
-  const events = data?.events.filter(event =>
-    [event.actor, event.action, event.target, event.detail].some(field => field.toLowerCase().includes(filter.trim().toLowerCase()))
+  const [edit, setEdit] = useState<Employee>(); // 選取的員工與原始版本號。
+  const [filter, setFilter] = useState(''); // 比對帳號、操作、目標和說明的關鍵字。
+  const [notice, setNotice] = useState(''); // 新增或撤銷原登入後的成功提示。
+  // 符合關鍵字的近期稽核紀錄。
+  const events = data?.events.filter(/* 比對各筆操作紀錄 */ event =>
+    [event.actor, event.action, event.target, event.detail].some(/* 忽略大小寫比對關鍵字 */ field => field.toLowerCase().includes(filter.trim().toLowerCase()))
   );
 
+  /**
+   * 新增或異動員工，編輯時密碼留空表示沿用舊密碼。
+   * @param event 員工表單送出事件
+   */
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = event.currentTarget;
-    const fields = new FormData(form);
+    const form = event.currentTarget; // 成功後要重設的員工表單。
+    const fields = new FormData(form); // 從表單取得的帳密、角色和啟用設定。
+    // 送往後端的異動欄位，未輸入的新密碼不傳送。
     const values = {
       username: fields.get('username'), displayName: fields.get('displayName'), role: fields.get('role'),
       password: fields.get('password') || undefined, active: fields.has('active'), revision: edit?.revision,
@@ -47,7 +56,7 @@ export default function StaffPanel({ refreshId }: { refreshId: number }) {
             autoComplete="off" minLength={3} maxLength={50} placeholder="3 至 50 個英數字或 - _ ." /></label>
           <label>員工姓名<input name="displayName" defaultValue={edit?.displayName} maxLength={50} required /></label>
           <label>員工職務<select name="role" className="w-full border border-slate-300 p-2 rounded-lg" defaultValue={edit?.role ?? 'CASHIER'}>
-            {Object.entries(roles).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            {Object.entries(roles).map(/* 列出允許的角色 */ ([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select></label>
           <label>{edit ? '重設密碼' : '登入密碼'}<input name="password" type="password" autoComplete="new-password" minLength={8}
             required={!edit} placeholder={edit ? '不變更請留空' : '至少 8 字，最多 72 位元組'} /></label>
@@ -60,18 +69,19 @@ export default function StaffPanel({ refreshId }: { refreshId: number }) {
           <button disabled={saving || !data || failed} className="rounded-lg bg-indigo-600 text-white px-4 py-2 font-bold disabled:opacity-50">
             {edit ? '儲存員工' : '建立員工'}
           </button>
-          {edit && <button type="button" disabled={saving} onClick={() => setEdit(undefined)} className="ml-3">取消編輯</button>}
+          {edit && <button type="button" disabled={saving}
+          onClick={/* 返回新增模式 */ () => setEdit(undefined)} className="ml-3">取消編輯</button>}
         </form>
         <section className="bg-white rounded-2xl border border-slate-200 p-5">
           <h2 className="text-lg font-bold mb-3">員工名冊 · {data?.users.length ?? '…'}</h2>
-          {data?.users.map(row => (
+          {data?.users.map(/* 呈現每位員工及帳號狀態 */ row => (
             <div key={row.id} className="flex flex-wrap items-center gap-3 py-3 border-t border-slate-100 text-sm">
               <div className="flex-1 break-all"><strong>{row.displayName}</strong><p className="text-slate-500">{row.username}</p></div>
               <span>{roles[row.role]}</span>
               <span className={row.active ? 'text-emerald-700' : 'text-rose-700'}>{row.active ? '啟用' : '已停用'}</span>
               {row.id === user.id ? <span>本人</span> : (
                 <button aria-label={'編輯 ' + row.username} disabled={saving} className="text-indigo-700 p-2 rounded-lg bg-indigo-50"
-                  onClick={() => { setNotice(''); setEdit(row); }}>編輯</button>
+                  onClick={/* 載入選定員工並清除舊提示 */ () => { setNotice(''); setEdit(row); }}>編輯</button>
               )}
             </div>
           ))}
@@ -81,9 +91,9 @@ export default function StaffPanel({ refreshId }: { refreshId: number }) {
         <div className="flex flex-wrap justify-between gap-3 items-center">
           <h2 className="font-bold text-lg">操作紀錄 · 最近 100 筆</h2>
           <input aria-label="搜尋操作紀錄" className="border rounded-lg border-slate-300 p-2" placeholder="搜尋帳號、操作或單號"
-            value={filter} onChange={e => setFilter(e.target.value)} />
+            value={filter} onChange={/* 更新搜尋條件 */ e => setFilter(e.target.value)} />
         </div>
-        {events?.map(entry => (
+        {events?.map(/* 顯示操作時間、帳號與內容 */ entry => (
           <div key={entry.id} className="grid gap-2 mt-3 pt-3 border-t border-slate-100 text-sm md:grid-cols-[11rem_1fr_1fr_1fr_3fr] break-words">
             <time className="text-slate-500">{new Date(entry.created_at).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}</time>
             <b>{entry.actor}</b><span>{entry.action}</span><span>{entry.target}</span><span>{entry.detail}</span>

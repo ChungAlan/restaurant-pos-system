@@ -1,9 +1,11 @@
+/** 菜單分類，供餐點清單排序和篩選使用。 */
 export interface Category {
   id: number;
   name: string;
   sort_order: number;
 }
 
+/** 可獨立停售或加價的規格選項。 */
 export interface MenuChoice {
   id: string;
   name: string;
@@ -11,6 +13,7 @@ export interface MenuChoice {
   available: boolean;
 }
 
+/** 一組可選規格，min 和 max 限定顧客能選擇的數量。 */
 export interface ModifierGroup {
   id: number;
   name: string;
@@ -20,14 +23,17 @@ export interface ModifierGroup {
   choices: MenuChoice[];
 }
 
+/** 同一次菜單查詢取得的分類、餐點和規格。 */
 export interface MenuData {
   categories: Category[];
   items: MenuItem[];
   groups: ModifierGroup[];
 }
 
+/** 內場分站代號，用於分派與篩選製作工作。 */
 export type Station = 'HOT' | 'FRY' | 'DRINK';
 
+/** 目前供應的餐點資料，與下單後保留的品項快照分開。 */
 export interface MenuItem {
   id: number;
   station: Station;
@@ -44,6 +50,7 @@ export interface MenuItem {
   is_available: number;
 }
 
+/** 保留選項和群組的名稱與加價，避免調整菜單後改變歷史明細。 */
 export interface SelectedChoice {
   groupId: number;
   groupName: string;
@@ -52,6 +59,7 @@ export interface SelectedChoice {
   price: number;
 }
 
+/** 購物車中的一行，同樣的品項可因規格或備註不同分列。 */
 export interface CartItem {
   menuItem: MenuItem;
   quantity: number;
@@ -59,6 +67,7 @@ export interface CartItem {
   note: string;
 }
 
+/** 一行已下單的餐點，記錄製作進度和下單當時的價格。 */
 export interface OrderItemRecord {
   id: number;
   menu_item_id: number;
@@ -75,6 +84,7 @@ export interface OrderItemRecord {
   status: 'PENDING' | 'PREPARING' | 'READY' | 'SERVED' | 'CANCELLED';
 }
 
+/** 一次送單的完整內容，同桌加點會產生另一張訂單。 */
 export interface OrderRecord {
   guest_label: string | null;
   id: number;
@@ -87,8 +97,10 @@ export interface OrderRecord {
   items: OrderItemRecord[];
 }
 
+/** 桌況與餐點進度分開管理，結帳後仍要清桌才能重新開放。 */
 export type TableStatus = 'AVAILABLE' | 'OCCUPIED' | 'NEEDS_CLEANING';
 
+/** 顧客呼叫服務後的處理進度與受理人員。 */
 export interface ServiceRequest {
   id: number;
   kind: 'WATER' | 'UTENSILS' | 'ASSISTANCE' | 'CHECKOUT';
@@ -98,6 +110,7 @@ export interface ServiceRequest {
   accepted_by_name?: string | null;
 }
 
+/** 外場按桌取得的快照，session_token 用來區分同桌不同批客人。 */
 export interface PosTable {
   guest_count: number | null;
   opened_at: string | null;
@@ -114,6 +127,7 @@ export interface PosTable {
   orders: OrderRecord[];
 }
 
+/** 整桌結帳時的收據，tenders 保存各種付款方式實際分攤的金額。 */
 export interface CheckoutReceipt {
   id: number;
   discount: number;

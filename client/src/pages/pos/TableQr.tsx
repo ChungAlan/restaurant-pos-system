@@ -4,16 +4,18 @@ import { QRCodeSVG } from 'qrcode.react';
 import { orderLink } from '../../lib/orderLink';
 import type { PosTable } from '../../types';
 
+/** 依 table 目前的用餐憑證產生手機點餐連結及 QR Code。 */
 export default function TableQr({ table }: { table: PosTable }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const href = orderLink(table);
+  const dialog = useRef<HTMLDialogElement>(null); // 控制桌邊掃碼視窗的參照。
+  const href = orderLink(table); // 本次用餐專用的點餐網址。
+  // 辨識手機無法直接連入的本機網址。
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
 
   return (
     <div className="flex flex-wrap items-center gap-2">
       <button
         type="button"
-        onClick={() => dialog.current?.showModal()}
+        onClick={/* 開啟這桌的掃碼視窗 */ () => dialog.current?.showModal()}
         className="flex items-center gap-2 rounded-xl bg-white px-3 py-2.5 text-sm font-bold text-slate-900 hover:bg-orange-50"
       >
         <QrCode className="size-4" />
